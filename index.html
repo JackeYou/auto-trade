@@ -15,6 +15,16 @@
 #valueAxes [role=slider]{position:absolute;left:0;right:0}
 #valueAxes [role=slider]:hover{background:rgba(245,189,88,.04)}
 #valueAxes [role=slider]:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+#paneDividers{position:absolute;inset:0 auto 23px 9px;pointer-events:none}
+#paneDividers [role=separator]{position:absolute;left:0;right:0;height:12px;transform:translateY(-50%);pointer-events:auto;cursor:row-resize;touch-action:none;user-select:none}
+#paneDividers [role=separator]::before,#paneDividers [role=separator]::after{content:"";position:absolute;top:50%;background:var(--line);left:0;right:0;height:1px}
+#paneDividers [role=separator]::after{left:50%;right:auto;width:27px;height:3px;transform:translate(-50%,-1px);border-radius:2px;background:#646f78}
+#paneDividers [role=separator]:is(:hover,:focus-visible,[data-moving])::before,#paneDividers [role=separator]:is(:hover,:focus-visible,[data-moving])::after{background:var(--gold)}
+@media(pointer:coarse){#paneDividers [role=separator]{height:18px}}
+.chartcard:not(.expanded) #plot{min-height:max(300px,var(--pane-stack-min,0px))}
+#canvas{touch-action:none}
+#canvas[data-drag="value"]{cursor:ns-resize}
+#canvas[data-drag="time"]{cursor:grabbing}
 #resetAxes{font-size:12px;color:var(--gold);white-space:nowrap;padding:2px 6px}
 @media(max-width:500px){.chartfoot:has(#resetAxes:not([hidden])){flex-wrap:wrap}}
 </style>
@@ -104,7 +114,12 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid #3b4249;border-rad
   <div class="chartHead"><div class="chartTitle"><span class="miniBars">▥</span><h2>价格走势</h2></div><div class="chartActions"><button id="chartType" class="icon" title="切换 K 线 / 折线" aria-label="切换 K 线 / 折线"><svg><use href="#i-candle"/></svg></button><span></span><button id="expand" class="icon" title="展开图表" aria-label="展开图表"><svg><use href="#i-expand"/></svg></button></div></div>
   <div class="toolbar"><div class="periods" id="periods"></div><span class="feed" id="feed" role="status"></span></div>
  <div class="chartLegend" id="legend"></div><div class="ohlc" id="ohlc"><span>开 <b></b></span><span>高 <b></b></span><span>低 <b></b></span><span>收 <b></b></span></div>
-  <div class="plot" id="plot"><canvas id="canvas" tabindex="0" aria-label="行情图。左右方向键平移，加减键缩放时间轴，右侧纵轴可上下拖动"></canvas><div class="empty" id="empty" hidden></div><div id="crosshair" hidden><i></i><i></i></div><div id="tooltip" hidden></div><div id="valueAxes" role="group" aria-label="图表纵轴缩放" hidden></div></div>
+  <div class="plot" id="plot">
+   <canvas id="canvas" tabindex="0" aria-label="行情图。上下拖动缩放当前图的纵轴，左右拖动或按左右方向键平移，加减键缩放时间轴"></canvas>
+   <div class="empty" id="empty" hidden></div><div id="crosshair" hidden><i></i><i></i></div><div id="tooltip" hidden></div>
+   <div id="valueAxes" role="group" aria-label="图表纵轴缩放" hidden></div>
+   <div id="paneDividers" role="group" aria-label="图表分区高度" hidden></div>
+  </div>
   <div class="chartfoot"><div class="viewControls"><button class="icon small" id="zoomOut" title="缩小" aria-label="缩小"><svg><use href="#i-minus"/></svg></button><button class="icon small" id="zoomIn" title="放大" aria-label="放大"><svg><use href="#i-plus"/></svg></button><button class="icon small" id="resetView" title="回到最新" aria-label="回到最新"><svg><use href="#i-reset"/></svg></button><button type="button" id="resetAxes" title="所有纵轴恢复自动比例" hidden>重置纵轴</button></div><span id="barDate"></span><span>UTC+8</span></div>
   <div class="historyRange" id="historyRange" aria-label="图表时间范围"><strong>时间范围</strong><button id="rangeAll" aria-pressed="false" title="显示当前交易对或合约从首个交易日至今的完整走势">上市至今</button><button id="rangeFirst" hidden>查看首日</button><span id="rangeStatus" role="status"></span></div>
  </section>
@@ -889,6 +904,78 @@ function resetChart(){
  if(listingView){listingView.pan=null;listingView.firstRequested=false;clearTimeout(listingView.detailTimer);listingView.pending=null;listingView.detailError='';paintListingControls()}
  state.count=recentBarCount();state.offset=0;state.cursor=null;drawSoon();
 }
+const paneShares=new Map();
+let paneLayout=null;
+const studyPaneKey=study=>(study.market?'market:':'script:')+study.id;
+function chartPaneLayout(studies,height){
+ const volume=Math.min(63,height*.15),indicator=studies.length?Math.min(90,height*.43/studies.length):0;
+ const keys=['price','volume',...studies.map(studyPaneKey)];
+ const defaults=[height-volume-indicator*studies.length,volume,...studies.map(()=>indicator)];
+ const minimum=defaults.map((size,i)=>Math.min(i===0?72:i===1?26:30,size*.7));
+ const free=height-minimum.reduce((sum,n)=>sum+n,0);
+ const weights=keys.map((key,i)=>paneShares.get(key)??(defaults[i]-minimum[i])/free);
+ const total=weights.reduce((sum,n)=>sum+n,0);
+ const sizes=weights.map((weight,i)=>minimum[i]+free*(total?weight/total:(defaults[i]-minimum[i])/free));
+ return {keys,defaults,minimum,free,sizes,height};
+}
+function movePaneDivider(layout,i,delta){
+ const {minimum,sizes,keys,free}=layout;
+ const step=Math.max(minimum[i]-sizes[i],Math.min(sizes[i+1]-minimum[i+1],delta));
+ sizes.forEach((size,j)=>{
+  const adjusted=size+(j===i?step:j===i+1?-step:0);
+  paneShares.set(keys[j],Math.max(0,(adjusted-minimum[j])/free));
+ });
+ drawSoon();
+}
+function syncPaneDividers(layout,axes,width){
+ const host=$('paneDividers');
+ paneLayout=layout;host.hidden=!layout;
+ if(!layout)return;
+ host.style.width=width+'px';
+ while(host.children.length>axes.length-1)host.lastElementChild.remove();
+ for(let i=0;i<axes.length-1;i++){
+  let grip=host.children[i];
+  if(!grip){
+   grip=document.createElement('div');grip.tabIndex=0;grip.setAttribute('role','separator');
+   grip.setAttribute('aria-orientation','horizontal');grip.dataset.divider=String(i);host.append(grip);
+  }
+  const title=axes[i].label+'与'+axes[i+1].label+'的分隔线';
+  if(grip.getAttribute('aria-label')!==title){grip.setAttribute('aria-label',title);grip.title=title+' · 上下拖动调整高度，双击恢复默认比例'}
+  grip.style.top=axes[i].bottom+'px';
+  grip.setAttribute('aria-valuemin',String(Math.round(layout.minimum[i])));
+  grip.setAttribute('aria-valuemax',String(Math.round(layout.sizes[i]+layout.sizes[i+1]-layout.minimum[i+1])));
+  grip.setAttribute('aria-valuenow',String(Math.round(layout.sizes[i])));
+  grip.setAttribute('aria-valuetext',axes[i].label+'高度 '+Math.round(layout.sizes[i])+' 像素');
+ }
+}
+function paneDividerEvents(){
+ const host=$('paneDividers');let drag=null;
+ host.onpointerdown=e=>{
+  const grip=e.target.closest('[data-divider]');if(!grip||!paneLayout||!e.isPrimary||e.button!==0)return;
+  drag={grip,id:e.pointerId,start:e.clientY,i:Number(grip.dataset.divider),layout:paneLayout};
+  grip.dataset.moving='';grip.setPointerCapture(e.pointerId);grip.focus({preventScroll:true});e.preventDefault();
+  state.cursor=null;drawSoon(false);
+ };
+ host.onpointermove=e=>{
+  if(!drag||drag.id!==e.pointerId||!paneLayout||drag.layout.height!==paneLayout.height||drag.layout.keys.some((key,i)=>paneLayout.keys[i]!==key)||drag.layout.keys.length!==paneLayout.keys.length)return;
+  movePaneDivider(drag.layout,drag.i,e.clientY-drag.start);
+ };
+ host.onpointerup=host.onpointercancel=host.onlostpointercapture=e=>{
+  if(drag?.id===e.pointerId){delete drag.grip.dataset.moving;drag=null}
+ };
+ function resetPair(i){
+  const {defaults,sizes}=paneLayout;
+  const target=(sizes[i]+sizes[i+1])*defaults[i]/(defaults[i]+defaults[i+1]);
+  movePaneDivider(paneLayout,i,target-sizes[i]);
+ }
+ host.ondblclick=e=>{if(paneLayout&&e.target.hasAttribute('data-divider'))resetPair(Number(e.target.dataset.divider))};
+ host.onkeydown=e=>{
+  if(!paneLayout||!e.target.hasAttribute('data-divider'))return;
+  const i=Number(e.target.dataset.divider);
+  if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();movePaneDivider(paneLayout,i,e.key==='ArrowUp'?-10:10)}
+  else if(e.key==='Enter'){e.preventDefault();resetPair(i)}
+ };
+}
 function drawChart(){
  const canvas=$('canvas'),ctx=canvas.getContext('2d'),box=canvas.getBoundingClientRect(),w=box.width,h=box.height;if(w<1||h<1)return;
  const dpr=Math.min(devicePixelRatio||1,3);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}
@@ -903,22 +990,26 @@ function drawChart(){
  }
  function clipPane(top,height){ctx.save();ctx.beginPath();ctx.rect(x0,top,x1-x0,height);ctx.clip()}
  function axisLabel(label,y,color=muted){ctx.fillStyle=color;ctx.textAlign='left';ctx.fillText(label,x1+5,y,w-x1-7)}
+ function axisNumber(value,step){
+  const precision=Math.min(14,Math.ceil(-Math.log10(step)));
+  return num(value,precision>(value>=1?2:6)?precision:undefined);
+ }
  function stroke(x,y,xx,yy,c,weight=1){ctx.strokeStyle=c;ctx.lineWidth=weight;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(xx,yy);ctx.stroke()}
  function txt(s,x,y,c=muted,align='left'){ctx.fillStyle=c;ctx.textAlign=align;ctx.fillText(s,x,y);ctx.textAlign='left'}
  const end=state.bars.length-state.offset,start=Math.max(0,end-state.count),bars=state.bars.slice(start,end),n=bars.length;
  const panes=state.studies.filter(s=>!s.overlay),over=state.studies.filter(s=>s.overlay).flatMap(s=>s.plots);
- const volH=Math.min(63,axisY*.15),each=panes.length?Math.min(90,axisY*.43/panes.length):0,mainH=axisY-volH-each*panes.length;
+ $('plot').style.setProperty('--pane-stack-min',(23+105+44+panes.length*46)+'px');
+ const layout=chartPaneLayout(panes,axisY),[mainH,volH]=layout.sizes;
  const spacing=(x1-x0)/Math.max(1,n),x=i=>x0+(i+.5)*spacing;
  for(let j=0;j<=5;j++){const y=8+j*(mainH-16)/5;stroke(x0,y,x1,y,grid)}
  const ticks=w<520?4:7;for(let i=0;i<ticks;i++){const xx=x0+(x1-x0)*i/(ticks-1);stroke(xx,3,xx,axisY,grid)}
  stroke(x1,0,x1,axisY,grid);stroke(x0,axisY,x1,axisY,grid);
- if(!n){state.geom=null;syncValueAxes([],x1);return}
+ if(!n){state.geom=null;syncValueAxes([],x1);syncPaneDividers(null);return}
  function bounds(nums){let lo=Infinity,hi=-Infinity;for(const v of nums)if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v)}if(!Number.isFinite(lo))return [0,1];const pad=(hi-lo)*.06||Math.max(Math.abs(lo)*.005,.01);return [lo-pad,hi+pad]}
  const [lo,hi]=axisRange('price','价格',0,mainH,bounds([...bars.flatMap(b=>[b.low,b.high]),...over.flatMap(p=>p.values.slice(start,end))]));
- const y=v=>8+(hi-v)/(hi-lo)*(mainH-16);state.geom={start,n,spacing,x0,x1,axisY,w};
+ const y=v=>8+(hi-v)/(hi-lo)*(mainH-16);state.geom={start,n,spacing,x0,x1,axisY,w,panes:valueAxes};
  const crosshair=$('crosshair');crosshair.style.left=x0+'px';crosshair.style.width=(x1-x0)+'px';crosshair.style.height=axisY+'px';
- const tickDecimals=Math.min(14,Math.ceil(-Math.log10((hi-lo)/5)));
- const priceLabel=v=>tickDecimals>(Math.abs(v)>=1?2:6)?num(v,tickDecimals):num(v);
+ const priceLabel=v=>axisNumber(v,(hi-lo)/5);
  for(let i=0;i<=5;i++){const val=hi-(hi-lo)*i/5;axisLabel(priceLabel(val),y(val))}
  function poly(values,scale,color,width=1.4){
   ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;let ready=false;
@@ -938,10 +1029,11 @@ function drawChart(){
  const [,maxV]=axisRange('volume','成交量',mainH,volBottom,[0,Math.max(1,...bars.map(b=>b.volume))]);
  stroke(x0,mainH,x1,mainH,grid);bars.forEach((b,i)=>{const bh=Math.min(1,b.volume/maxV)*Math.max(0,volH-17);ctx.fillStyle=b.close>=b.open?'#337e69':'#894e56';ctx.fillRect(x(i)-bodyW/2,volBottom-bh,bodyW,bh)});
  txt('VOL',x0+3,mainH+9);axisLabel(compact(maxV),mainH+10);
- panes.forEach((s,j)=>{const top=volBottom+j*each,available=Math.max(1,each-14);stroke(x0,top,x1,top,grid);
+ let nextTop=volBottom;
+ panes.forEach((s,j)=>{const top=nextTop,each=layout.sizes[j+2],available=Math.max(1,each-14);nextTop+=each;stroke(x0,top,x1,top,grid);
   const values=s.plots.flatMap(p=>p.values.slice(start,end)),hasColumns=s.plots.some(p=>p.style==='columns');
   if(hasColumns)values.push(0);
-  const key=(s.market?'market:':'script:')+s.id;
+  const key=studyPaneKey(s);
   const [low,high]=axisRange(key,s.title,top,top+each,bounds(values)),sy=v=>top+8+(high-v)/(high-low)*available;
   clipPane(top,each);
   if(hasColumns)stroke(x0,sy(0),x1,sy(0),'#bdaa64');
@@ -954,9 +1046,10 @@ function drawChart(){
     const at=sy(value);ctx.fillRect(x(i)-bodyW/2,Math.min(at,zero),bodyW,Math.abs(at-zero));
    });
   }
-  ctx.restore();txt(s.title,x0+3,top+9,'#aab3ba');axisLabel(num(high),top+8);if(each>40)axisLabel(num(low),top+each-9);
+  ctx.restore();txt(s.title,x0+3,top+9,'#aab3ba');axisLabel(axisNumber(high,high-low),top+8);if(each>40)axisLabel(axisNumber(low,high-low),top+each-9);
  });
  syncValueAxes(valueAxes,x1);
+ syncPaneDividers(layout,valueAxes,x1-x0);
  const displayedPeriod=listingView&&!listingView.native&&!listingView.detail&&periods[activePeriod]<historyDay?'1d':activePeriod;
  for(let j=0;j<ticks;j++){
   const i=Math.round((n-1)*j/(ticks-1)),b=bars[i],newDate=j===0||dt(b.time)!==dt(bars[Math.max(0,i-Math.floor(n/ticks))].time);
@@ -986,20 +1079,25 @@ function drawCursor(){
   cursorBar=bar;ohlcFields.forEach((field,i)=>{ohlcValues[i].textContent=num(bar?.[field])});
  }
 }
+function valueAnchor(key,top,bottom,y){
+ const end=bottom-(key==='price'?8:6);
+ return Math.max(0,Math.min(1,(end-y)/Math.max(1,end-top-8)));
+}
+function startValueDrag(key,top,bottom,y){
+ return {key,initial:axisScales.get(key)??autoAxis,anchor:valueAnchor(key,top,bottom,y),distance:Math.max(48,(bottom-top)*.4)};
+}
+function scaleFromDrag(gesture,dy){
+ zoomValueAxis(gesture.key,gesture.initial,gesture.anchor,2**(dy/gesture.distance));
+}
 function valueAxisEvents(){
  const host=$('valueAxes');
  let drag=null,lastTap=null;
- function anchorAt(handle,rect,clientY){
-  const bottom=rect.bottom-(handle.dataset.axis==='price'?8:6);
-  return Math.max(0,Math.min(1,(bottom-clientY)/Math.max(1,bottom-rect.top-8)));
- }
  function resetAxis(key){axisScales.delete(key);drawSoon()}
  host.onpointerdown=e=>{
   const handle=e.target.closest('[data-axis]');
   if(!handle||!e.isPrimary||e.button!==0)return;
   const key=handle.dataset.axis,rect=handle.getBoundingClientRect();
-  drag={id:e.pointerId,key,epoch,handle,startY:e.clientY,initial:axisScales.get(key)??autoAxis,
-   anchor:anchorAt(handle,rect,e.clientY),distance:Math.max(48,rect.height*.4),moved:false};
+  drag={...startValueDrag(key,rect.top,rect.bottom,e.clientY),id:e.pointerId,epoch,handle,startY:e.clientY,moved:false};
   handle.setPointerCapture(e.pointerId);handle.focus({preventScroll:true});e.preventDefault();
   state.cursor=null;drawSoon(false);
  };
@@ -1008,7 +1106,7 @@ function valueAxisEvents(){
   const dy=e.clientY-drag.startY;
   if(!drag.moved&&Math.abs(dy)<3)return;
   drag.moved=true;lastTap=null;
-  zoomValueAxis(drag.key,drag.initial,drag.anchor,2**(dy/drag.distance));
+  scaleFromDrag(drag,dy);
  };
  host.onpointerup=e=>{
   if(!drag||e.pointerId!==drag.id)return;
@@ -1027,7 +1125,7 @@ function valueAxisEvents(){
   e.preventDefault();
   const key=handle.dataset.axis,rect=handle.getBoundingClientRect();
   const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?rect.height:1);
-  zoomValueAxis(key,axisScales.get(key)??autoAxis,anchorAt(handle,rect,e.clientY),Math.exp(Math.max(-240,Math.min(240,delta))*.0025));
+  zoomValueAxis(key,axisScales.get(key)??autoAxis,valueAnchor(key,rect.top,rect.bottom,e.clientY),Math.exp(Math.max(-240,Math.min(240,delta))*.0025));
  },{passive:false});
  host.onkeydown=e=>{
   const key=e.target.dataset.axis;if(!key)return;
@@ -1042,11 +1140,30 @@ function chartEvents(){
  const c=$('canvas');let drag=null,wheelRemainder=0;
  const panOffset=()=>state.offset+(listingView?.pan?.extra||0);
  new ResizeObserver(drawSoon).observe($('plot'));
- c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);drag={x:e.clientX,offset:panOffset(),detail:listingView?.detail&&{...listingView.detail}};c.focus({preventScroll:true})};
+ c.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0||!state.geom)return;
+  const y=e.clientY-c.getBoundingClientRect().top,pane=state.geom.panes.find(p=>y>=p.top&&y<p.bottom);
+  drag={id:e.pointerId,epoch,x:e.clientX,y:e.clientY,mode:null,axis:pane&&startValueDrag(pane.key,pane.top,pane.bottom,y),
+   offset:panOffset(),detail:listingView?.detail&&{...listingView.detail}};
+  c.setPointerCapture(e.pointerId);c.focus({preventScroll:true});
+ };
+ function endDrag(){drag=null;delete c.dataset.drag}
  c.onpointermove=e=>{
+  if(!e.isPrimary||(drag&&drag.id!==e.pointerId))return;
+  if(drag&&drag.epoch!==epoch)endDrag();
   const rect=c.getBoundingClientRect();state.cursor={x:e.clientX-rect.left,y:e.clientY-rect.top};
   if(drag&&state.geom){
-   const shift=Math.round((e.clientX-drag.x)/state.geom.spacing);
+   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+   if(!drag.mode){
+    if(Math.max(Math.abs(dx),Math.abs(dy))<(e.pointerType==='touch'?6:4)){drawSoon(false);return}
+    drag.mode=drag.axis&&Math.abs(dy)>Math.abs(dx)?'value':'time';c.dataset.drag=drag.mode;
+   }
+   if(drag.mode==='value'){
+    state.cursor=null;
+    if(state.geom.panes.some(p=>p.key===drag.axis.key))scaleFromDrag(drag.axis,dy);
+    return;
+   }
+   const shift=Math.round(dx/state.geom.spacing);
    if(shift!==drag.shift){
     if(!drag.detail&&listingView?.detail){
      const detail=listingView.detail;drag.detail={...detail,stop:detail.stop+(drag.shift||0)*periods[activePeriod]};
@@ -1058,7 +1175,8 @@ function chartEvents(){
   }
   drawSoon(false);
  };
- c.onpointerup=c.onpointercancel=()=>{drag=null};c.onpointerleave=()=>{state.cursor=null;drawSoon(false)};
+ c.onpointerup=c.onpointercancel=c.onlostpointercapture=e=>{if(drag?.id===e.pointerId)endDrag()};
+ c.onpointerleave=()=>{state.cursor=null;drawSoon(false)};
  c.addEventListener('wheel',e=>{
   e.preventDefault();
   if(!e.ctrlKey&&(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))){
@@ -2139,7 +2257,7 @@ function setupIndicatorMarket(){
 rebuildMarket();
 
 function clock(){if(!document.hidden)$('clock').textContent=clockFormat.format(Date.now())}
-clock();setInterval(clock,1000);setupEditor();setupSearch();chartEvents();renderWatch();choose(active);
+clock();setInterval(clock,1000);setupEditor();setupSearch();chartEvents();paneDividerEvents();renderWatch();choose(active);
 if(!document.hidden)refreshQuotes();setupScreener();setupIndicatorMarket();
 setInterval(()=>{
  if(document.hidden)return;
