@@ -13,7 +13,7 @@
   .topnav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 38px; height: auto; overflow: visible; }
   .topnav > * { justify-content: center; padding: 0; }
 }
-.researchDialog { --benchmark: #536f93; width: min(1060px, 96vw); max-height: 90vh; max-height: 90dvh; overflow: auto; padding: clamp(12px, 2.4vw, 26px); }
+.researchDialog { --strategy-line: #2477f3; --benchmark: #e66b00; width: min(1060px, 96vw); max-height: 90vh; max-height: 90dvh; overflow: auto; padding: clamp(12px, 2.4vw, 26px); }
 .researchSettings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
 .researchDialog label { display: grid; gap: 4px; color: var(--dim); font-size: 13px; }
 .researchDialog :is(input,select,textarea) { min-width: 0; width: 100%; padding: 6px 8px; color: var(--ink); }
@@ -42,7 +42,7 @@
 .researchMetrics small, .researchSegments small { color: var(--dim); }
 .researchMetrics strong, .researchSegments strong { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .equityLegend { display: inline-flex; align-items: center; gap: 5px; }
-.equityLegend i { width: 17px; height: 2px; background: var(--gold); }
+.equityLegend i { width: 17px; height: 2px; background: var(--strategy-line); }
 .equityLegend i + i { background: transparent; border-top: 2px dashed var(--benchmark); margin-left: 8px; }
 #btCurve { margin-bottom: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 #btCurve svg { display: block; width: 100%; height: 150px; background: repeating-linear-gradient(to top, var(--line) 0 1px, transparent 1px 25%); }
