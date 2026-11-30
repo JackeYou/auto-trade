@@ -11,6 +11,12 @@
 #crosshair i{position:absolute;left:0;top:0}
 #crosshair i:first-child{height:100%;border-left:1px dashed #94a1ad}
 #crosshair i:last-child{width:100%;border-top:1px dashed #67727a}
+#valueAxes{position:absolute;inset:0 0 23px auto;cursor:ns-resize;touch-action:none;user-select:none;-webkit-user-select:none}
+#valueAxes [role=slider]{position:absolute;left:0;right:0}
+#valueAxes [role=slider]:hover{background:rgba(245,189,88,.04)}
+#valueAxes [role=slider]:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+#resetAxes{font-size:12px;color:var(--gold);white-space:nowrap;padding:2px 6px}
+@media(max-width:500px){.chartfoot:has(#resetAxes:not([hidden])){flex-wrap:wrap}}
 </style>
 <style>:root{color-scheme:dark;--bg:#0d1013;--panel:#14181c;--line:#2b3035;--dim:#969fa8;--ink:#f0f2f3;--gold:#f5bd58;--green:#48c6a0;--red:#f1767d;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font:16px/1.45 Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
 *{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;background:transparent;border:0}button:hover{color:#fff;background:#272d32}button:focus-visible,a:focus-visible,summary:focus-visible,canvas:focus-visible{outline:2px solid var(--gold);outline-offset:2px}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}h1,h2,p{margin:0}button,select{border-radius:5px}a{color:inherit;text-decoration:none}.top{height:66px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 26px;gap:36px;background:#131619}.brand,.topnav,.topnav>* , .clock,.editorBtn,.search,.editorTitle,.instrument,.titleline,.chartTitle,.sidefoot,.viewControls,.formfoot,.templateRow,.formrow,.sectionhead,.sidehead,.modalhead,.chartHead,.toolbar,.chartActions,.periods,.chartfoot,.dateline,.legendEntry{display:flex;align-items:center}.brand{gap:10px;flex:none}.brand b{font-size:21px;letter-spacing:.1em}.eyebrow,.sideNum,.clock,.symbolLine,.quote b,.ohlc,.chartfoot,.dateline,.watchTicker,.watchValue,.chartLegend{font-family:var(--mono);font-variant-numeric:tabular-nums}.logo{width:32px;height:32px;background:var(--gold);border-radius:8px;display:flex;align-items:center;justify-content:center;gap:3px}.logo i{height:11px;width:4px;background:#202124;border-radius:1px;position:relative;transform:translateY(3px)}.logo i:before{content:"";position:absolute;inset:-3px 1.5px;background:inherit}.logo i:nth-child(2){height:15px;transform:translateY(-1px)}.logo i:nth-child(3){height:10px;transform:translateY(-4px)}.topnav{height:100%;gap:22px}.topnav>*{gap:7px;height:100%;font-size:14px;padding:0 2px;color:var(--dim);border-radius:0}.topnav .activeNav{color:var(--gold);border-bottom:2px solid var(--gold)}.clock{margin-left:auto;gap:8px;font-size:13px;color:#c6cbd1}.clock svg,.clock small{color:var(--dim)}.shell{display:grid;grid-template-columns:255px minmax(0,1fr);min-height:calc(100vh - 66px)}aside{padding:25px 15px 0;background:#121519;border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0}.sidehead,.modalhead,.sectionhead,.chartHead,.toolbar,.chartfoot,.dateline{justify-content:space-between}.sidehead{padding:0 5px}.sidehead h2,.chartTitle h2,.modalhead h2{font-size:17px;font-weight:650}.icon{display:inline-grid;place-items:center;width:32px;height:32px;color:var(--dim);line-height:1}.icon.small{width:27px;height:27px}.sidehead .icon,.viewControls{border:1px solid var(--line)}.search{margin:17px 2px 14px;padding:8px 9px;gap:7px;background:#1b2024;border:1px solid #30363c;color:#9ba4ac;font-size:13px;text-align:left}.search kbd{margin-left:auto;border:1px solid #3b4248;border-radius:3px;padding:0 5px}.filters{display:flex;background:#0e1114;padding:3px;gap:2px;border:1px solid #242a2e;border-radius:6px}.filters button{flex:1;padding:5px 0;font-size:13px;color:var(--dim)}.filters [aria-pressed=true]{background:#30353b;color:#f4f5f6}.groupHeading{color:#9aa3ab;font-size:12px;font-weight:500;display:flex;justify-content:space-between;letter-spacing:.05em;margin:22px 6px 7px}.groupHeading span{font:12px var(--mono);color:#929ba4}.watchRow{width:100%;display:grid;grid-template-columns:31px minmax(0,1fr) auto;align-items:center;gap:9px;text-align:left;padding:10px 7px;border:1px solid transparent;border-radius:6px;min-height:57px}.watchRow.selected{background:#2a261f;border-color:#59482d}.watchName{font-size:14px;font-weight:600;display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.watchTicker{display:block;font-size:12px;color:#9da5ab;margin-top:2px}.watchValue{text-align:right;font-size:13px}.watchValue small{display:block;font-size:12px;margin-top:2px}.up{color:var(--green)}.down{color:var(--red)}.muted{color:var(--dim)}.assetBadge{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;font:bold 15px/1 system-ui;letter-spacing:-.04em}.big.assetBadge{width:44px;height:44px;font-size:24px}.sidefoot{font-size:12px;color:var(--dim);border-top:1px solid var(--line);padding:16px 4px;margin-top:auto;gap:7px}.sideNum{margin-left:auto}.sourceDot,.feed:before{width:6px;height:6px;background:#929aa2;border-radius:50%;content:"";display:inline-block}.feed.live:before{background:var(--green)}.feed.stale:before{background:var(--gold)}main{padding:26px clamp(16px,2.5vw,44px) 20px;min-width:0;max-width:2200px;width:100%;margin:auto;align-self:start}.sectionhead{margin-bottom:20px}.eyebrow{font-size:11px;color:var(--gold);letter-spacing:.14em;display:flex;align-items:center;gap:8px}.eyebrow i{width:15px;height:2px;background:var(--gold)}h1{font-size:clamp(26px,2.3vw,38px);font-weight:650;letter-spacing:-.03em;line-height:1.3;margin-top:5px}.editorBtn{gap:8px;padding:8px 14px;font-size:14px;border:1px solid #514531;color:var(--gold);background:#221e17}.quote,.chartcard{background:var(--panel);border:1px solid var(--line);border-radius:10px}.quote{display:flex;align-items:center;gap:clamp(12px,2vw,32px);padding:21px 22px;margin-bottom:16px;min-height:98px;flex-wrap:wrap}.instrument{gap:12px}.titleline{gap:9px}.titleline h2{font-size:20px}.tag{font-size:11px;background:#262d31;color:#c1cbd3;border:1px solid #39424a;padding:1px 5px;border-radius:4px}.symbolLine{font-size:12px;color:#99a4ac;margin-top:3px}.priceblock{margin-right:auto}.priceblock strong{font:600 clamp(22px,2.1vw,34px)/1.2 var(--mono);letter-spacing:-.06em;display:block}.priceblock span{font:12px var(--mono)}.metric{border-left:1px solid var(--line);padding-left:clamp(12px,1.6vw,29px)}.metric label,.metric b{display:block}.metric label{font-size:12px;color:var(--dim)}.metric b{font-weight:500;font-size:14px;margin-top:5px}.chartcard{overflow:hidden}.chartHead{padding:11px 17px;border-bottom:1px solid var(--line)}.chartTitle,.chartActions,.periods{gap:8px}.miniBars{font-size:20px;color:var(--gold)}.chartActions span{height:15px;border-left:1px solid var(--line)}.toolbar{gap:8px;padding:12px 17px 6px}.periods{gap:2px}.periods button{font:13px var(--mono);padding:6px 10px;color:var(--dim)}.periods [aria-pressed=true]{background:#3b3020;color:var(--gold)}.feed{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-size:12px}.chartLegend,.ohlc{padding:3px 19px;min-height:22px;display:flex;flex-wrap:wrap;gap:13px;font-size:12px;color:#a4adb5}.legendEntry{gap:5px;padding:0;color:var(--dim);font:inherit}.legendEntry i{width:11px;height:2px}.ohlc{gap:14px}.ohlc b{font-weight:500;color:#d0d6db}.plot{position:relative;height:clamp(340px,49vh,730px);margin:0 6px;touch-action:pan-y}canvas{width:100%;height:100%;display:block;cursor:crosshair}.chartfoot{border-top:1px solid var(--line);padding:7px 14px;gap:11px;color:#949ea8;font-size:12px}.viewControls{border-radius:4px}.viewControls .icon{width:27px;height:23px}.viewControls svg{width:13px}.chartfoot span:nth-child(2){margin-left:auto}.dateline{gap:10px;padding:11px 2px;color:var(--dim);font-size:12px}.dateline button{color:var(--dim);font-size:12px;padding:3px 6px}.empty{position:absolute;top:41%;left:8%;right:12%;text-align:center;color:#aeb7be;font-size:14px;pointer-events:none}#tooltip{position:absolute;pointer-events:none;font:12px var(--mono);background:#262d32;border:1px solid #40494f;border-radius:4px;padding:4px 7px;color:#e5e8ea}.chartcard.expanded{position:fixed;inset:10px;z-index:5;display:flex;flex-direction:column;box-shadow:0 0 0 22px var(--bg)}.expanded .plot{flex:1;height:auto}
@@ -98,8 +104,8 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid #3b4249;border-rad
   <div class="chartHead"><div class="chartTitle"><span class="miniBars">▥</span><h2>价格走势</h2></div><div class="chartActions"><button id="chartType" class="icon" title="切换 K 线 / 折线" aria-label="切换 K 线 / 折线"><svg><use href="#i-candle"/></svg></button><span></span><button id="expand" class="icon" title="展开图表" aria-label="展开图表"><svg><use href="#i-expand"/></svg></button></div></div>
   <div class="toolbar"><div class="periods" id="periods"></div><span class="feed" id="feed" role="status"></span></div>
  <div class="chartLegend" id="legend"></div><div class="ohlc" id="ohlc"><span>开 <b></b></span><span>高 <b></b></span><span>低 <b></b></span><span>收 <b></b></span></div>
-  <div class="plot" id="plot"><canvas id="canvas" tabindex="0" aria-label="行情图。左右方向键平移，加减键缩放"></canvas><div class="empty" id="empty" hidden></div><div id="crosshair" hidden><i></i><i></i></div><div id="tooltip" hidden></div></div>
-  <div class="chartfoot"><div class="viewControls"><button class="icon small" id="zoomOut" title="缩小" aria-label="缩小"><svg><use href="#i-minus"/></svg></button><button class="icon small" id="zoomIn" title="放大" aria-label="放大"><svg><use href="#i-plus"/></svg></button><button class="icon small" id="resetView" title="回到最新" aria-label="回到最新"><svg><use href="#i-reset"/></svg></button></div><span id="barDate"></span><span>UTC+8</span></div>
+  <div class="plot" id="plot"><canvas id="canvas" tabindex="0" aria-label="行情图。左右方向键平移，加减键缩放时间轴，右侧纵轴可上下拖动"></canvas><div class="empty" id="empty" hidden></div><div id="crosshair" hidden><i></i><i></i></div><div id="tooltip" hidden></div><div id="valueAxes" role="group" aria-label="图表纵轴缩放" hidden></div></div>
+  <div class="chartfoot"><div class="viewControls"><button class="icon small" id="zoomOut" title="缩小" aria-label="缩小"><svg><use href="#i-minus"/></svg></button><button class="icon small" id="zoomIn" title="放大" aria-label="放大"><svg><use href="#i-plus"/></svg></button><button class="icon small" id="resetView" title="回到最新" aria-label="回到最新"><svg><use href="#i-reset"/></svg></button><button type="button" id="resetAxes" title="所有纵轴恢复自动比例" hidden>重置纵轴</button></div><span id="barDate"></span><span>UTC+8</span></div>
   <div class="historyRange" id="historyRange" aria-label="图表时间范围"><strong>时间范围</strong><button id="rangeAll" aria-pressed="false" title="显示当前交易对或合约从首个交易日至今的完整走势">上市至今</button><button id="rangeFirst" hidden>查看首日</button><span id="rangeStatus" role="status"></span></div>
  </section>
  <div class="dateline"><span id="dataOrigin"></span><button id="retry">刷新行情</button></div>
@@ -772,6 +778,39 @@ async function pollDetail(view){
  }catch{}finally{view.detailPoll=false}
 }
 const state={bars:[],studies:[],count:88,offset:0,line:false,cursor:null,frame:0,geom:null};
+// Store ranges as fractions of each pane's automatic range so horizontal panning
+// and live updates can still follow the data at the chosen magnification.
+const axisScales=new Map(),autoAxis={offset:0,span:1},minAxisSpan=1/32,maxAxisSpan=16;
+function zoomValueAxis(key,initial,anchor,factor){
+ const span=Math.max(minAxisSpan,Math.min(maxAxisSpan,initial.span*factor));
+ const offset=key==='volume'?0:initial.offset+anchor*(initial.span-span);
+ if(Math.abs(span-1)<1e-9&&Math.abs(offset)<1e-9)axisScales.delete(key);
+ else axisScales.set(key,{offset,span});
+ drawSoon();
+}
+function syncValueAxes(panes,left){
+ const host=$('valueAxes');
+ host.hidden=!panes.length;host.style.left=left+'px';
+ while(host.children.length>panes.length)host.lastElementChild.remove();
+ panes.forEach(({key,label,top,bottom},i)=>{
+  let handle=host.children[i];
+  if(!handle){
+   handle=document.createElement('div');handle.tabIndex=0;handle.setAttribute('role','slider');
+   handle.setAttribute('aria-orientation','vertical');handle.setAttribute('aria-valuemin',String(100/maxAxisSpan));
+   handle.setAttribute('aria-valuemax',String(100/minAxisSpan));host.append(handle);
+  }
+  const name=label+'纵轴缩放';
+  if(handle.getAttribute('aria-label')!==name){
+   handle.setAttribute('aria-label',name);
+   handle.title=name+' · 上拖放大，下拖缩小，双击或按 Home 恢复自动';
+  }
+  handle.dataset.axis=key;handle.style.top=top+'px';handle.style.height=(bottom-top)+'px';
+  const scale=axisScales.get(key),percent=Math.round(10000/(scale?.span??1))/100;
+  handle.setAttribute('aria-valuenow',String(percent));handle.setAttribute('aria-valuetext',scale?percent+'%':'自动，100%');
+ });
+ if(panes.length)for(const key of axisScales.keys())if(!panes.some(p=>p.key===key))axisScales.delete(key);
+ $('resetAxes').hidden=!panes.length||!axisScales.size;
+}
 const numberFormats=new Map(),compactFormat=new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2});
 function num(v,places){
  if(!Number.isFinite(v))return '—';
@@ -845,6 +884,7 @@ function setOffset(value){
  state.offset=Math.min(max,desired);drawSoon();
 }
 function resetChart(){
+ axisScales.clear();
  if(listingView&&!listingView.native)return choose(active,activePeriod);
  if(listingView){listingView.pan=null;listingView.firstRequested=false;clearTimeout(listingView.detailTimer);listingView.pending=null;listingView.detailError='';paintListingControls()}
  state.count=recentBarCount();state.offset=0;state.cursor=null;drawSoon();
@@ -854,6 +894,15 @@ function drawChart(){
  const dpr=Math.min(devicePixelRatio||1,3);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}
  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);ctx.font='11px SFMono-Regular, Consolas, monospace';ctx.textBaseline='middle';
  const x0=9,x1=w-(w<500?63:85),axisY=h-23,grid='#282d32',muted='#8b969f',pos='#45c39c',neg='#e7717b';
+ const valueAxes=[];
+ function axisRange(key,label,top,bottom,[low,high]){
+  valueAxes.push({key,label,top,bottom});
+  const scale=axisScales.get(key);if(!scale)return [low,high];
+  const range=high-low;
+  return [low+scale.offset*range,low+(scale.offset+scale.span)*range];
+ }
+ function clipPane(top,height){ctx.save();ctx.beginPath();ctx.rect(x0,top,x1-x0,height);ctx.clip()}
+ function axisLabel(label,y,color=muted){ctx.fillStyle=color;ctx.textAlign='left';ctx.fillText(label,x1+5,y,w-x1-7)}
  function stroke(x,y,xx,yy,c,weight=1){ctx.strokeStyle=c;ctx.lineWidth=weight;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(xx,yy);ctx.stroke()}
  function txt(s,x,y,c=muted,align='left'){ctx.fillStyle=c;ctx.textAlign=align;ctx.fillText(s,x,y);ctx.textAlign='left'}
  const end=state.bars.length-state.offset,start=Math.max(0,end-state.count),bars=state.bars.slice(start,end),n=bars.length;
@@ -863,30 +912,38 @@ function drawChart(){
  for(let j=0;j<=5;j++){const y=8+j*(mainH-16)/5;stroke(x0,y,x1,y,grid)}
  const ticks=w<520?4:7;for(let i=0;i<ticks;i++){const xx=x0+(x1-x0)*i/(ticks-1);stroke(xx,3,xx,axisY,grid)}
  stroke(x1,0,x1,axisY,grid);stroke(x0,axisY,x1,axisY,grid);
- if(!n){state.geom=null;return}
+ if(!n){state.geom=null;syncValueAxes([],x1);return}
  function bounds(nums){let lo=Infinity,hi=-Infinity;for(const v of nums)if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v)}if(!Number.isFinite(lo))return [0,1];const pad=(hi-lo)*.06||Math.max(Math.abs(lo)*.005,.01);return [lo-pad,hi+pad]}
- const [lo,hi]=bounds([...bars.flatMap(b=>[b.low,b.high]),...over.flatMap(p=>p.values.slice(start,end))]);
+ const [lo,hi]=axisRange('price','价格',0,mainH,bounds([...bars.flatMap(b=>[b.low,b.high]),...over.flatMap(p=>p.values.slice(start,end))]));
  const y=v=>8+(hi-v)/(hi-lo)*(mainH-16);state.geom={start,n,spacing,x0,x1,axisY,w};
  const crosshair=$('crosshair');crosshair.style.left=x0+'px';crosshair.style.width=(x1-x0)+'px';crosshair.style.height=axisY+'px';
- for(let i=0;i<=5;i++){const val=hi-(hi-lo)*i/5;txt(num(val),x1+6,y(val))}
+ const tickDecimals=Math.min(14,Math.ceil(-Math.log10((hi-lo)/5)));
+ const priceLabel=v=>tickDecimals>(Math.abs(v)>=1?2:6)?num(v,tickDecimals):num(v);
+ for(let i=0;i<=5;i++){const val=hi-(hi-lo)*i/5;axisLabel(priceLabel(val),y(val))}
  function poly(values,scale,color,width=1.4){
   ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;let ready=false;
   for(let i=0;i<values.length;i++){const v=values[i];if(!Number.isFinite(v)){ready=false;continue}const yy=scale(v);if(ready)ctx.lineTo(x(i),yy);else ctx.moveTo(x(i),yy);ready=true}ctx.stroke();
  }
  const bodyW=Math.max(1,Math.min(spacing*.65,16));
+ clipPane(0,mainH);
  if(state.line)poly(bars.map(b=>b.close),y,'#eabc67',1.8);
  else bars.forEach((b,i)=>{const c=b.close>=b.open?pos:neg;stroke(x(i),y(b.high),x(i),y(b.low),c);ctx.fillStyle=c;ctx.fillRect(x(i)-bodyW/2,Math.min(y(b.open),y(b.close)),bodyW,Math.max(1,Math.abs(y(b.open)-y(b.close))))});
  over.forEach(p=>poly(p.values.slice(start,end),y,p.color,p.width));
  const last=bars[n-1];const lastY=y(last.close),lastCol=last.close>=last.open?pos:neg;
- ctx.setLineDash([3,4]);stroke(x0,lastY,x1,lastY,lastCol+'aa');ctx.setLineDash([]);
- ctx.fillStyle=lastCol;ctx.fillRect(x1,lastY-8,w-x1,16);txt(num(last.close),x1+5,lastY,'#101917');
- const volBottom=mainH+volH,maxV=Math.max(1,...bars.map(b=>b.volume));
- stroke(x0,mainH,x1,mainH,grid);bars.forEach((b,i)=>{const bh=b.volume/maxV*(volH-17);ctx.fillStyle=b.close>=b.open?'#337e69':'#894e56';ctx.fillRect(x(i)-bodyW/2,volBottom-bh,bodyW,bh)});
- txt('VOL',x0+3,mainH+9);txt(compact(maxV),x1+5,mainH+10);
- panes.forEach((s,j)=>{const top=volBottom+j*each,available=each-14;stroke(x0,top,x1,top,grid);
+ ctx.setLineDash([3,4]);stroke(x0,lastY,x1,lastY,lastCol+'aa');ctx.restore();
+ if(lastY>=8&&lastY<=mainH-8){
+  ctx.fillStyle=lastCol;ctx.fillRect(x1,lastY-8,w-x1,16);axisLabel(priceLabel(last.close),lastY,'#101917');
+ }
+ const volBottom=mainH+volH;
+ const [,maxV]=axisRange('volume','成交量',mainH,volBottom,[0,Math.max(1,...bars.map(b=>b.volume))]);
+ stroke(x0,mainH,x1,mainH,grid);bars.forEach((b,i)=>{const bh=Math.min(1,b.volume/maxV)*Math.max(0,volH-17);ctx.fillStyle=b.close>=b.open?'#337e69':'#894e56';ctx.fillRect(x(i)-bodyW/2,volBottom-bh,bodyW,bh)});
+ txt('VOL',x0+3,mainH+9);axisLabel(compact(maxV),mainH+10);
+ panes.forEach((s,j)=>{const top=volBottom+j*each,available=Math.max(1,each-14);stroke(x0,top,x1,top,grid);
   const values=s.plots.flatMap(p=>p.values.slice(start,end)),hasColumns=s.plots.some(p=>p.style==='columns');
   if(hasColumns)values.push(0);
-  const [low,high]=bounds(values),sy=v=>top+8+(high-v)/(high-low)*available;
+  const key=(s.market?'market:':'script:')+s.id;
+  const [low,high]=axisRange(key,s.title,top,top+each,bounds(values)),sy=v=>top+8+(high-v)/(high-low)*available;
+  clipPane(top,each);
   if(hasColumns)stroke(x0,sy(0),x1,sy(0),'#bdaa64');
   for(const p of s.plots){
    const visible=p.values.slice(start,end);
@@ -897,8 +954,9 @@ function drawChart(){
     const at=sy(value);ctx.fillRect(x(i)-bodyW/2,Math.min(at,zero),bodyW,Math.abs(at-zero));
    });
   }
-  txt(s.title,x0+3,top+9,'#aab3ba');txt(num(high),x1+5,top+8);if(each>40)txt(num(low),x1+5,top+each-9);
+  ctx.restore();txt(s.title,x0+3,top+9,'#aab3ba');axisLabel(num(high),top+8);if(each>40)axisLabel(num(low),top+each-9);
  });
+ syncValueAxes(valueAxes,x1);
  const displayedPeriod=listingView&&!listingView.native&&!listingView.detail&&periods[activePeriod]<historyDay?'1d':activePeriod;
  for(let j=0;j<ticks;j++){
   const i=Math.round((n-1)*j/(ticks-1)),b=bars[i],newDate=j===0||dt(b.time)!==dt(bars[Math.max(0,i-Math.floor(n/ticks))].time);
@@ -928,7 +986,59 @@ function drawCursor(){
   cursorBar=bar;ohlcFields.forEach((field,i)=>{ohlcValues[i].textContent=num(bar?.[field])});
  }
 }
+function valueAxisEvents(){
+ const host=$('valueAxes');
+ let drag=null,lastTap=null;
+ function anchorAt(handle,rect,clientY){
+  const bottom=rect.bottom-(handle.dataset.axis==='price'?8:6);
+  return Math.max(0,Math.min(1,(bottom-clientY)/Math.max(1,bottom-rect.top-8)));
+ }
+ function resetAxis(key){axisScales.delete(key);drawSoon()}
+ host.onpointerdown=e=>{
+  const handle=e.target.closest('[data-axis]');
+  if(!handle||!e.isPrimary||e.button!==0)return;
+  const key=handle.dataset.axis,rect=handle.getBoundingClientRect();
+  drag={id:e.pointerId,key,epoch,handle,startY:e.clientY,initial:axisScales.get(key)??autoAxis,
+   anchor:anchorAt(handle,rect,e.clientY),distance:Math.max(48,rect.height*.4),moved:false};
+  handle.setPointerCapture(e.pointerId);handle.focus({preventScroll:true});e.preventDefault();
+  state.cursor=null;drawSoon(false);
+ };
+ host.onpointermove=e=>{
+  if(!drag||e.pointerId!==drag.id||drag.epoch!==epoch||drag.handle.dataset.axis!==drag.key)return;
+  const dy=e.clientY-drag.startY;
+  if(!drag.moved&&Math.abs(dy)<3)return;
+  drag.moved=true;lastTap=null;
+  zoomValueAxis(drag.key,drag.initial,drag.anchor,2**(dy/drag.distance));
+ };
+ host.onpointerup=e=>{
+  if(!drag||e.pointerId!==drag.id)return;
+  if(e.pointerType==='touch'&&!drag.moved&&drag.epoch===epoch){
+   const tap={key:drag.key,x:e.clientX,y:e.clientY,time:e.timeStamp};
+   if(lastTap&&lastTap.key===tap.key&&tap.time-lastTap.time<350&&Math.hypot(tap.x-lastTap.x,tap.y-lastTap.y)<16){
+    resetAxis(tap.key);lastTap=null;
+   }else lastTap=tap;
+  }
+  drag=null;
+ };
+ host.onpointercancel=host.onlostpointercapture=e=>{if(drag?.id===e.pointerId)drag=null};
+ host.ondblclick=e=>{const handle=e.target.closest('[data-axis]');if(handle){e.preventDefault();resetAxis(handle.dataset.axis)}};
+ $('plot').addEventListener('wheel',e=>{
+  const handle=e.target.closest('[data-axis]');if(!handle||!e.deltaY)return;
+  e.preventDefault();
+  const key=handle.dataset.axis,rect=handle.getBoundingClientRect();
+  const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?rect.height:1);
+  zoomValueAxis(key,axisScales.get(key)??autoAxis,anchorAt(handle,rect,e.clientY),Math.exp(Math.max(-240,Math.min(240,delta))*.0025));
+ },{passive:false});
+ host.onkeydown=e=>{
+  const key=e.target.dataset.axis;if(!key)return;
+  if(e.key==='Home'||e.key==='0'){e.preventDefault();resetAxis(key);return}
+  const factor={'ArrowUp':1/1.2,'+':1/1.2,'=':1/1.2,'ArrowDown':1.2,'-':1.2}[e.key];
+  if(factor){e.preventDefault();zoomValueAxis(key,axisScales.get(key)??autoAxis,.5,factor)}
+ };
+ $('resetAxes').onclick=()=>{axisScales.clear();drawSoon()};
+}
 function chartEvents(){
+ valueAxisEvents();
  const c=$('canvas');let drag=null,wheelRemainder=0;
  const panOffset=()=>state.offset+(listingView?.pan?.extra||0);
  new ResizeObserver(drawSoon).observe($('plot'));
