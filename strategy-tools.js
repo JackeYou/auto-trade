@@ -201,7 +201,8 @@
       const line = document.createElementNS(ns,'polyline');
       const points = series.map((v,j) => (4+j*792/(series.length-1)).toFixed(2)+','+(hi===lo ? 75 : 142-(v-lo)/(hi-lo)*134).toFixed(2));
       line.setAttribute('points',points.join(' '));line.setAttribute('fill','none');
-      line.setAttribute('stroke',i ? '#88a8ce' : '#f5bd58');line.setAttribute('stroke-width',i ? '1.4' : '2');
+      line.setAttribute('stroke',i ? 'var(--benchmark)' : 'var(--gold)');line.setAttribute('stroke-width',i ? '1.5' : '2');
+      if (i) line.setAttribute('stroke-dasharray','5 3');
       line.setAttribute('vector-effect','non-scaling-stroke');svg.prepend(line);
     }
     const scale = elm('div','equityScale');
