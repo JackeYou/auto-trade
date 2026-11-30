@@ -1681,6 +1681,11 @@ function screenMetrics(includeEditor=true){
   const fast=thsSma(location,5,1),slow=thsSma(fast,3,1);
   return avg(fast.map((v,i)=>3*v-2*slow[i]),5);
  },31,{color:colors.red,width:2});
+ // THS works 11597 and 28461 publish the same v.1 formula.
+ for(const [key,outputName] of [['thsAccumulation','主力吸货'],['thsAccumulationRisk','风险'],['thsAccumulationSwing','涨跌']]){
+  const id=key+'Zhun';
+  defs.set(id,{...defs.get(key),id,aliasOf:key,label:'主力真吸货（准） · '+outputName,group:'同花顺 · 主力真吸货（准）'});
+ }
  add('sqMom','Squeeze Momentum 动量',osc,c=>{
   const mean=c.get('sma20'),mid=c.get('dcMid');
   const values=c.bars.map((b,i)=>b.close-(mean[i]+mid[i])/2);
@@ -1711,6 +1716,7 @@ function makeScreenContext(bars,defs){
  const ctx={bars,get(id){
   if(!cache.has(id)){
    const metric=defs.get(id);if(!metric)throw Error('已移除的指标');
+   if(metric.aliasOf)return ctx.get(metric.aliasOf);
    const series=metric.compute(ctx);for(let i=0;i<Math.min(series.length,metric.min-1);i++)series[i]=NaN;
    cache.set(id,series);
   }return cache.get(id);
@@ -1968,6 +1974,7 @@ const directoryIndicators=builtInTitles.filter(title=>!featuredTitles.has(title)
 const thsHome='https://poi.10jqka.com.cn/default/index/index/channel/phb/';
 const thsIndicators=[
  [11597,'主力真吸货','股神龙***',catFunds,'thsAccumulation thsAccumulationRisk thsAccumulationSwing',false,'粉色柱表示由最低价变化推算的主力吸货强度，绿色线为风险，红色线为涨跌。三项均可用于回测和筛选。'],
+ [28461,'主力真吸货（准）','mo_234******',catFunds,'thsAccumulationZhun thsAccumulationRiskZhun thsAccumulationSwingZhun',false,'同花顺作品 28461。其 v.1 公开公式与「主力真吸货」相同，同一行情和周期下，粉色吸货柱、绿色风险线和红色涨跌线的数值一致。'],
  [329,'超前MACD','同花顺小牛',catOsc,'thsEarlyFast thsEarlySignal thsEarlyBar',false,'已适配快线、信号线与柱差三项数值。原作另绘制低位交叉、二次交叉及背离标记。'],
  [629,'有福均线','同花顺小牛',catTrend,'thsEma14 thsEma25 thsEma99 thsEma144',true,'已适配工作线、二号线、八号线和一号线。原作还使用指数行情、其他长周期均线及图形标记。'],
  [53204,'MACD买入指标','mo_220******',catOsc,'macd signal thsMacdBar',false,'已适配 DIFF、DEA 与双倍柱差。原作另有柱体配色、顶底背离和金叉标注。'],
@@ -2059,7 +2066,7 @@ function marketChartStudies(bars){
  return studies;
 }
 function marketMatches(){
- const {query,category,tab}=marketUi,words=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+ const {query,category,tab}=marketUi,words=query.normalize('NFKC').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
  const link=indicatorLink(query);
  if(link)return marketCatalog.has(link.id)?[marketCatalog.get(link.id)]:[];
  return [...marketCatalog.values()].filter(entry=>{
@@ -2067,7 +2074,7 @@ function marketMatches(){
   if(tab==='imported'&&!entry.imported)return false;
   if(tab==='star'&&!marketStars.has(entry.id)||tab==='on'&&!marketActive.has(entry.id)||tab==='local'&&!entry.outputs.length)return false;
   if(['built','community','ths'].includes(tab)&&entry.kind!==tab)return false;
-  const searchable=[entry.name,entry.original,entry.author,entry.category,entry.kind==='ths'?'同花顺指标广场':'TradingView',...entry.outputs].join(' ').toLocaleLowerCase();
+  const searchable=[entry.name,entry.original,entry.author,entry.category,entry.kind==='ths'?'同花顺指标广场':'TradingView',...entry.outputs].join(' ').normalize('NFKC').toLocaleLowerCase();
   return words.every(word=>searchable.includes(word));
  });
 }
@@ -2092,11 +2099,13 @@ function marketForm(entry,link){
 }
 function marketFormLanguage(){const ths=indicatorLink($('imUrl').value)?.kind==='ths'||(!$('imUrl').value&&marketUi.tab==='ths');$('imFormulaPane').hidden=!ths;$('imCodeLabel').textContent=ths?'同花顺公式源码（选填）':'Pine 源码（选填）'}
 // These formulas document the numeric outputs of screenMetrics, which both the chart and the screener use.
-const calculationNotes={
- 'ths-11597':[
+const accumulationNotes=[
   '按同花顺 v.1 公式，仅使用最高价、最低价和收盘价。本站按完整窗口计算，吸货柱至少需要 90 根 K 线。',
   '吸货柱　平滑相邻最低价的变动幅度和上升幅度，求两者比值。在 38 根内触及新低或前低时，用该比值的平滑值和近期峰值计算脉冲，再作指数平滑。\n风险线　取收盘价在 21 根高低区间的位置，连续两次按 8/13 权重平滑，最后向上取整。\n涨跌线　取收盘价在 27 根区间的位置，分别按 1/5 和 1/3 顺序平滑，将快线的三倍减去慢线的两倍，再取 5 根均值。',
-  '原作的七层吸筹柱高度相同，本站合绘为一组柱。数值来自价格变化，原作未指定固定的买卖阈值。'],
+  '原作的七层吸筹柱高度相同，本站合绘为一组柱。数值来自价格变化，原作未指定固定的买卖阈值。'];
+const calculationNotes={
+ 'ths-11597':accumulationNotes,
+ 'ths-28461':accumulationNotes,
  rsi:['收盘价，周期 14。','变化 = 本根收盘 − 前收盘\nU = RMA(max(变化, 0), 14)\nD = RMA(max(−变化, 0), 14)\nRSI = 100 − 100 / (1 + U / D)','RMA 从 14 个涨跌值的均值开始，之后每根以 1/14 的权重更新。只有上涨时取 100，涨跌均为零时留空。'],
  macd:['收盘价，快线 12、慢线 26、信号 9。','DIF = EMA(C,12) − EMA(C,26)\nDEA = EMA(DIF,9)\n柱差 = DIF − DEA','DIF 与 DEA 的交叉反映快慢趋势差的变化。本站在第 26 根开始显示 DIF，第 34 根开始显示信号线和柱差。'],
  bb:['收盘价，窗口 20，标准差倍数 2。','中轨 = SMA(C,20)\nσ = sqrt(Σ(C − 中轨)² / 20)\n上轨 / 下轨 = 中轨 ± 2σ','三条输出与价格同单位。收盘价离均值越分散，通道越宽。'],
