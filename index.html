@@ -586,7 +586,7 @@ function paintListingControls(){
 function fitListing(view){
  clearTimeout(view.detailTimer);view.pending=null;view.pan=null;view.detail=null;view.detailError='';view.firstRequested=false;syncDetailStream(view);
  view.native=false;view.fit=true;view.firstFocus=false;state.bars=view.overview;syncPrimaryStream();
- state.offset=0;state.count=Math.max(1,state.bars.length);state.cursor=null;refreshScreen();paintListingControls();
+ state.offset=0;state.rightSpace=0;state.count=Math.max(1,state.bars.length);state.cursor=null;refreshScreen();paintListingControls();
 }
 function mergeListing(view,bars,olderOnly=false){
  if(view!==listingView)return;
@@ -675,13 +675,14 @@ function resumeHistoricalPan(view){
  if(seconds<historyDay){
   const end=pan.right+(1-pan.extra)*seconds;
   if(!view.complete&&end-pan.count*seconds<view.daily[0].time)return;
-  view.pan=null;return requestDetail(view,end,pan.count);
+  view.pan=null;return requestDetail(view,end,pan.count,false,Math.round((pan.count-1)*(pan.spaceRatio||0)));
  }
  const right=lastBarAt(view.overview,pan.right)-pan.extra;
  if(!view.complete&&right+1<pan.count)return;
  view.pan=null;view.native=false;view.fit=false;view.firstFocus=false;sample=false;
  state.bars=view.overview;state.count=pan.count;
  state.offset=Math.max(0,state.bars.length-Math.max(pan.count,right+1));
+ state.rightSpace=state.offset===0?Math.round(maxRightSpace()*(pan.spaceRatio||0)):0;
  syncPrimaryStream();refreshScreen();paintListingControls();
 }
 function viewListingDay(){
@@ -693,24 +694,39 @@ function viewListingDay(){
  if(periods[activePeriod]<historyDay)return requestDetail(listingView,listingView.daily[0].time+count*periods[activePeriod],count,true);
  listingView.native=false;state.bars=listingView.overview;sample=false;syncPrimaryStream();
  listingView.fit=false;listingView.firstFocus=true;state.count=Math.min(state.bars.length,count);
- state.offset=state.bars.length-state.count;state.cursor=null;refreshScreen();paintListingControls();
+ state.offset=state.bars.length-state.count;state.rightSpace=0;state.cursor=null;refreshScreen();paintListingControls();
 }
 function detailLimit(){return Math.max(360,Math.ceil(historyDay/periods[activePeriod]))}
-function requestDetail(view,end,count,first=false){
+function latestDetailEnd(view){
+ const lastDay=view.daily.at(-1).time,seconds=periods[activePeriod];
+ return Math.min(lastDay+historyDay,candleBucket(Math.min(Date.now(),active.expiry||Infinity)/1000,activePeriod)+seconds);
+}
+function panDetail(view,end,count){
+ if(!view.daily.length)return;
+ const latest=latestDetailEnd(view),stop=Math.min(end,latest);
+ const gap=Math.max(0,Math.min(count-1,Math.round((end-stop)/periods[activePeriod])));
+ if(view.detail?.stop===stop&&view.detail.count===count){
+  clearTimeout(view.detailTimer);if(view.pending){view.pending=null;paintListingControls()}
+  state.rightSpace=Math.min(maxRightSpace(),gap);drawSoon();return;
+ }
+ if(view.pending?.stop===stop&&view.pending.count===count){view.pending.rightSpace=gap;return}
+ return requestDetail(view,stop,count,false,gap);
+}
+function requestDetail(view,end,count,first=false,rightSpace=0){
  if(!view.daily.length)return;
  const seconds=periods[activePeriod],earliest=view.daily[0].time;
- const lastDay=view.daily.at(-1).time,latest=Math.min(lastDay+historyDay,candleBucket(Math.min(Date.now(),active.expiry||Infinity)/1000,activePeriod)+seconds);
+ const latest=latestDetailEnd(view);
  const width=Math.max(1,Math.min(detailLimit(),Math.round(count)));
  const backward=end<=(view.pending?.stop??view.detail?.stop??latest);
  let stop=Math.min(latest,Math.max(earliest+width*seconds,Math.round(end/seconds)*seconds));
  let start=Math.max(earliest,stop-width*seconds);
  const day=lastBarAt(view.daily,stop-1);
  if(day>=0&&view.daily[day].time+historyDay<=start){
-  stop=backward?view.daily[day].time+historyDay:Math.min(latest,(view.daily[day+1]?.time??lastDay)+width*seconds);
+  stop=backward?view.daily[day].time+historyDay:Math.min(latest,(view.daily[day+1]??view.daily.at(-1)).time+width*seconds);
   start=Math.max(earliest,stop-width*seconds);
  }
  first=first||(view.complete&&start===earliest);
- const request={start,stop,count:width,first,backward,live:!first&&stop===latest&&latest>Date.now()/1000-seconds};
+ const request={start,stop,count:width,first,backward,rightSpace:stop===latest?rightSpace:0,live:!first&&stop===latest&&latest>Date.now()/1000-seconds};
  clearTimeout(view.detailTimer);view.pending=request;view.detailError='';paintListingControls();
  const buffer=view.detailBuffer;
  if(!first&&!request.live&&buffer&&start>=buffer.start&&stop<=buffer.end&&displayDetail(view,request,buffer.bars))return;
@@ -723,6 +739,7 @@ function displayDetail(view,request,bars){
  const data=bars.filter(b=>b.time<request.stop);
  view.native=false;view.pending=null;view.detail=request;view.fit=false;view.firstFocus=request.first;sample=false;
  state.bars=data;state.count=Math.max(1,data.length-lastBarAt(data,request.start-1)-1);state.offset=0;state.cursor=null;
+ state.rightSpace=Math.min(maxRightSpace(),request.rightSpace??0);
  syncPrimaryStream();syncDetailStream(view);refreshScreen();paintListingControls();return true;
 }
 async function loadDetail(view,request){
@@ -792,7 +809,8 @@ async function pollDetail(view){
   }
  }catch{}finally{view.detailPoll=false}
 }
-const state={bars:[],studies:[],count:88,offset:0,line:false,cursor:null,frame:0,geom:null};
+const state={bars:[],studies:[],count:88,offset:0,rightSpace:0,line:false,cursor:null,frame:0,geom:null};
+const maxRightSpace=()=>Math.max(0,Math.min(state.count,state.bars.length)-1);
 // Store ranges as fractions of each pane's automatic range so horizontal panning
 // and live updates can still follow the data at the chosen magnification.
 const axisScales=new Map(),autoAxis={offset:0,span:1},minAxisSpan=1/32,maxAxisSpan=16;
@@ -850,45 +868,50 @@ function drawSoon(full=true){
 }
 function setZoom(k){
  const v=listingView,seconds=periods[activePeriod],detail=v?.pending||v?.detail;
+ const spaceRatio=v?.pending?(v.pending.rightSpace??0)/Math.max(1,v.pending.count-1):Math.min(1,state.rightSpace/Math.max(1,maxRightSpace()));
  if(v?.native){
   if(!state.bars.length)return;
   const wanted=Math.max(15,Math.round(state.count*k)),right=state.bars.at(-1-state.offset);
   v.firstRequested=false;v.pan=null;clearTimeout(v.detailTimer);v.pending=null;
   state.count=Math.min(wanted,Math.max(15,state.bars.length));
+  state.rightSpace=Math.round(maxRightSpace()*spaceRatio);
   state.offset=Math.max(0,Math.min(state.offset,state.bars.length-state.count));drawSoon();
-  if(k>1&&wanted>state.bars.length&&right){v.pan={right:right.time,extra:0,count:wanted};ensureArchive(v);resumeHistoricalPan(v)}
+  if(k>1&&wanted>state.bars.length&&right){v.pan={right:right.time,extra:0,count:wanted,spaceRatio};ensureArchive(v);resumeHistoricalPan(v)}
   return;
  }
  if(v&&seconds<historyDay&&v.daily.length){
   if(detail){
    const count=Math.max(3,Math.round(detail.count*k));
-   if(count<=detailLimit())return requestDetail(v,detail.first?detail.start+count*seconds:detail.stop,count,detail.first);
+   if(count<=detailLimit())return requestDetail(v,detail.first?detail.start+count*seconds:detail.stop,count,detail.first,Math.round((count-1)*spaceRatio));
    const right=detail.stop;fitListing(v);v.fit=false;
    state.count=Math.min(v.daily.length,Math.max(2,Math.ceil(count*seconds/historyDay)));
-   state.offset=v.daily.filter(b=>b.time>=right).length;drawSoon();return;
+   state.offset=v.daily.filter(b=>b.time>=right).length;state.rightSpace=state.offset?0:Math.round(maxRightSpace()*spaceRatio);drawSoon();return;
   }
   const count=k<1?Math.max(1,Math.min(state.count-1,Math.round(state.count*k))):Math.max(state.count+1,Math.round(state.count*k));
   if(k<1&&count*historyDay<=detailLimit()*seconds){
    const right=v.daily[v.daily.length-1-state.offset]?.time??v.daily.at(-1).time;
-   return requestDetail(v,right+historyDay,Math.round(count*historyDay/seconds));
+   const width=Math.round(count*historyDay/seconds);
+   return requestDetail(v,right+historyDay,width,false,Math.round((width-1)*spaceRatio));
   }
   state.count=Math.min(v.daily.length,count);
  }else state.count=Math.min(Math.max(15,state.bars.length),Math.max(15,Math.round(state.count*k)));
- setOffset(state.offset);if(v&&state.count>=v.overview.length){v.fit=true;state.offset=0}
+ setOffset(state.offset-Math.round(maxRightSpace()*spaceRatio));if(v&&!state.rightSpace&&state.count>=v.overview.length){v.fit=true;state.offset=0}
 }
 function setOffset(value){
  const v=listingView,d=v?.pending||v?.detail;
+ const offset=Math.round(value),desired=Math.max(0,offset);
  if(v?.native){
   if(!state.bars.length)return;
-  const desired=Math.max(0,Math.round(value)),back=desired>state.offset,max=Math.max(0,state.bars.length-state.count);
+  const back=desired>state.offset,max=Math.max(0,state.bars.length-state.count);
   v.pan=null;v.firstRequested=false;clearTimeout(v.detailTimer);v.pending=null;
   state.offset=Math.min(max,desired);
+  state.rightSpace=Math.min(maxRightSpace(),Math.max(0,-offset));
   if(desired>max){const right=state.bars.at(-1-state.offset);v.pan={right:right.time,extra:desired-max,count:state.count}}
   if(back&&max-state.offset<=Math.max(10,state.count/2)){ensureArchive(v);resumeHistoricalPan(v)}
   drawSoon();return;
  }
- if(d){if(v.error)ensureArchive(v);return requestDetail(v,d.stop-(Math.round(value)-state.offset)*periods[activePeriod],d.count)}
- const max=Math.max(0,state.bars.length-state.count),desired=Math.max(0,Math.round(value));
+ if(d){if(v.error)ensureArchive(v);return panDetail(v,d.stop-offset*periods[activePeriod],d.count)}
+ const max=Math.max(0,state.bars.length-state.count);
  if(v){
   v.fit=false;v.firstFocus=false;v.firstRequested=false;v.pan=null;
   if(!v.complete&&desired>max&&state.bars.length){
@@ -896,10 +919,10 @@ function setOffset(value){
   }
   paintListingControls();
  }
- state.offset=Math.min(max,desired);drawSoon();
+ state.offset=Math.min(max,desired);state.rightSpace=Math.min(maxRightSpace(),Math.max(0,-offset));drawSoon();
 }
 function resetChart(){
- axisScales.clear();
+ axisScales.clear();state.rightSpace=0;
  if(listingView&&!listingView.native)return choose(active,activePeriod);
  if(listingView){listingView.pan=null;listingView.firstRequested=false;clearTimeout(listingView.detailTimer);listingView.pending=null;listingView.detailError='';paintListingControls()}
  state.count=recentBarCount();state.offset=0;state.cursor=null;drawSoon();
@@ -996,11 +1019,13 @@ function drawChart(){
  }
  function stroke(x,y,xx,yy,c,weight=1){ctx.strokeStyle=c;ctx.lineWidth=weight;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(xx,yy);ctx.stroke()}
  function txt(s,x,y,c=muted,align='left'){ctx.fillStyle=c;ctx.textAlign=align;ctx.fillText(s,x,y);ctx.textAlign='left'}
- const end=state.bars.length-state.offset,start=Math.max(0,end-state.count),bars=state.bars.slice(start,end),n=bars.length;
+ const end=Math.max(0,state.bars.length-state.offset),slots=Math.min(state.count,end);
+ const rightSpace=state.offset===0?Math.min(state.rightSpace,Math.max(0,slots-1)):0;
+ const start=end-slots+rightSpace,bars=state.bars.slice(start,end),n=bars.length;
  const panes=state.studies.filter(s=>!s.overlay),over=state.studies.filter(s=>s.overlay).flatMap(s=>s.plots);
  $('plot').style.setProperty('--pane-stack-min',(23+105+44+panes.length*46)+'px');
  const layout=chartPaneLayout(panes,axisY),[mainH,volH]=layout.sizes;
- const spacing=(x1-x0)/Math.max(1,n),x=i=>x0+(i+.5)*spacing;
+ const spacing=(x1-x0)/Math.max(1,slots),x=i=>x0+(i+.5)*spacing;
  for(let j=0;j<=5;j++){const y=8+j*(mainH-16)/5;stroke(x0,y,x1,y,grid)}
  const ticks=w<520?4:7;for(let i=0;i<ticks;i++){const xx=x0+(x1-x0)*i/(ticks-1);stroke(xx,3,xx,axisY,grid)}
  stroke(x1,0,x1,axisY,grid);stroke(x0,axisY,x1,axisY,grid);
@@ -1012,6 +1037,9 @@ function drawChart(){
  const priceLabel=v=>axisNumber(v,(hi-lo)/5);
  for(let i=0;i<=5;i++){const val=hi-(hi-lo)*i/5;axisLabel(priceLabel(val),y(val))}
  function poly(values,scale,color,width=1.4){
+  if(values.length===1&&Number.isFinite(values[0])){
+   ctx.fillStyle=color;ctx.beginPath();ctx.arc(x(0),scale(values[0]),Math.max(1.6,width),0,Math.PI*2);ctx.fill();return;
+  }
   ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;let ready=false;
   for(let i=0;i<values.length;i++){const v=values[i];if(!Number.isFinite(v)){ready=false;continue}const yy=scale(v);if(ready)ctx.lineTo(x(i),yy);else ctx.moveTo(x(i),yy);ready=true}ctx.stroke();
  }
@@ -1051,8 +1079,11 @@ function drawChart(){
  syncValueAxes(valueAxes,x1);
  syncPaneDividers(layout,valueAxes,x1-x0);
  const displayedPeriod=listingView&&!listingView.native&&!listingView.detail&&periods[activePeriod]<historyDay?'1d':activePeriod;
- for(let j=0;j<ticks;j++){
-  const i=Math.round((n-1)*j/(ticks-1)),b=bars[i],newDate=j===0||dt(b.time)!==dt(bars[Math.max(0,i-Math.floor(n/ticks))].time);
+ const timeTicks=Math.min(ticks,slots);
+ for(let j=0;j<timeTicks;j++){
+  const i=Math.round((slots-1)*j/Math.max(1,timeTicks-1));
+  if(i>=n)break;
+  const b=bars[i],newDate=j===0||dt(b.time)!==dt(bars[Math.max(0,i-Math.floor(slots/timeTicks))].time);
   let label=periods[displayedPeriod]>=86400||newDate?dt(b.time):hhmm(b.time);
   const duration=bars[n-1].time-bars[0].time;
   if(periods[activePeriod]>=604800||duration>31536000){const iso=new Date((b.time+28800)*1000).toISOString();label=activePeriod==='1y'||duration>3*31536000?iso.slice(0,4):iso.slice(0,7)}
@@ -1063,7 +1094,7 @@ const ohlcFields=['open','high','low','close'],ohlcValues=$('ohlc').querySelecto
 let cursorBar;
 function drawCursor(){
  const g=state.geom,p=state.cursor,crosshair=$('crosshair'),tip=$('tooltip');
- const hover=g&&p&&p.x>=g.x0&&p.x<=g.x1&&p.y>=0&&p.y<=g.axisY;
+ const hover=g&&p&&p.x>=g.x0&&p.x<g.x0+g.n*g.spacing&&p.y>=0&&p.y<=g.axisY;
  let index=listingView?.firstFocus?0:(g?.n??0)-1;
  if(hover){
   index=Math.max(0,Math.min(g.n-1,Math.floor((p.x-g.x0)/g.spacing)));
@@ -1138,13 +1169,14 @@ function valueAxisEvents(){
 function chartEvents(){
  valueAxisEvents();
  const c=$('canvas');let drag=null,wheelRemainder=0;
- const panOffset=()=>state.offset+(listingView?.pan?.extra||0);
+ const panOffset=()=>state.offset+(listingView?.pan?.extra||0)-(listingView?.pending?.rightSpace??Math.min(maxRightSpace(),state.rightSpace));
  new ResizeObserver(drawSoon).observe($('plot'));
  c.onpointerdown=e=>{
   if(!e.isPrimary||e.button!==0||!state.geom)return;
   const y=e.clientY-c.getBoundingClientRect().top,pane=state.geom.panes.find(p=>y>=p.top&&y<p.bottom);
+  const detail=!listingView?.native&&(listingView?.pending||listingView?.detail);
   drag={id:e.pointerId,epoch,x:e.clientX,y:e.clientY,mode:null,axis:pane&&startValueDrag(pane.key,pane.top,pane.bottom,y),
-   offset:panOffset(),detail:listingView?.detail&&{...listingView.detail}};
+   offset:panOffset(),detail:detail&&{...detail,stop:detail.stop-panOffset()*periods[activePeriod]}};
   c.setPointerCapture(e.pointerId);c.focus({preventScroll:true});
  };
  function endDrag(){drag=null;delete c.dataset.drag}
@@ -1166,9 +1198,9 @@ function chartEvents(){
    const shift=Math.round(dx/state.geom.spacing);
    if(shift!==drag.shift){
     if(!drag.detail&&listingView?.detail){
-     const detail=listingView.detail;drag.detail={...detail,stop:detail.stop+(drag.shift||0)*periods[activePeriod]};
+     const detail=listingView.detail;drag.detail={...detail,stop:detail.stop+((drag.shift||0)+state.rightSpace)*periods[activePeriod]};
     }
-    if(drag.detail)requestDetail(listingView,drag.detail.stop-shift*periods[activePeriod],drag.detail.count);
+    if(drag.detail)panDetail(listingView,drag.detail.stop-shift*periods[activePeriod],drag.detail.count);
     else setOffset(drag.offset+shift);
     drag.shift=shift;
    }
