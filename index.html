@@ -210,6 +210,14 @@ function rollingSeries(input,len,kind){
    prior=mean;return mean;
   });
  }
+function thsSma(values,length,weight){
+ let previous=NaN;
+ return values.map(value=>{
+  if(!Number.isFinite(value))return NaN;
+  previous=Number.isFinite(previous)?(weight*value+(length-weight)*previous)/length:value;
+  return previous;
+ });
+}
 function pine(source,bars){
  const fail=msg=>{throw Error(msg)};
  if(source.length>20000)fail('源码限 20,000 字符');
@@ -264,7 +272,7 @@ function pine(source,bars){
     if(fn==='macd'){allowed(['source','fastlen','slowlen','siglen'],4);const src=get(0,'source'),fast=rolling(src,get(1,'fastlen'),'ema'),slow=rolling(src,get(2,'slowlen'),'ema'),diff=fast.map((v,i)=>v-slow[i]),sig=rolling(diff,get(3,'siglen'),'ema');return {tuple:[diff,sig,diff.map((v,i)=>v-sig[i])]}}
     if(name==='ths.std'){allowed([],2);if(args.length!==2)fail('STD 需要两个参数');const len=period(args[1]);return rolling(args[0],len,'stdev').map(v=>len>1?v*Math.sqrt(len/(len-1)):NaN)}
     if(name==='ths.ref'){allowed([],2);const offset=args[1];if(args.length!==2||!Number.isInteger(offset)||offset<0||offset>2000)fail('REF 偏移须为 0 至 2000 的整数');const a=series(args[0]);return a.map((_,idx)=>a[idx-offset]??NaN)}
-    if(name==='ths.sma'){allowed([],3);const len=period(args[1]),weight=args[2];if(args.length!==3||!Number.isInteger(weight)||weight<1||weight>len)fail('SMA 权重须为 1 至周期的整数');let prior=NaN;return series(args[0]).map(v=>{if(!Number.isFinite(v))return NaN;prior=Number.isFinite(prior)?(weight*v+(len-weight)*prior)/len:v;return prior})}
+    if(name==='ths.sma'){allowed([],3);const len=period(args[1]),weight=args[2];if(args.length!==3||!Number.isInteger(weight)||weight<1||weight>len)fail('SMA 权重须为 1 至周期的整数');return thsSma(series(args[0]),len,weight)}
     if(['math.abs','math.max','math.min'].includes(name)){allowed([],name==='math.abs'?1:2);if(args.length!==(name==='math.abs'?1:2))fail('参数数量不正确');return math(args[0],args[1],name==='math.abs'?Math.abs:name==='math.max'?Math.max:Math.min)}
     fail('暂不支持 '+name);
    }
@@ -875,8 +883,21 @@ function drawChart(){
  const volBottom=mainH+volH,maxV=Math.max(1,...bars.map(b=>b.volume));
  stroke(x0,mainH,x1,mainH,grid);bars.forEach((b,i)=>{const bh=b.volume/maxV*(volH-17);ctx.fillStyle=b.close>=b.open?'#337e69':'#894e56';ctx.fillRect(x(i)-bodyW/2,volBottom-bh,bodyW,bh)});
  txt('VOL',x0+3,mainH+9);txt(compact(maxV),x1+5,mainH+10);
- panes.forEach((s,j)=>{const top=volBottom+j*each,available=each-14;stroke(x0,top,x1,top,grid);const [low,high]=bounds(s.plots.flatMap(p=>p.values.slice(start,end)));const sy=v=>top+8+(high-v)/(high-low)*available;
-  s.plots.forEach(p=>poly(p.values.slice(start,end),sy,p.color,p.width));txt(s.title,x0+3,top+9,'#aab3ba');txt(num(high),x1+5,top+8);if(each>40)txt(num(low),x1+5,top+each-9);
+ panes.forEach((s,j)=>{const top=volBottom+j*each,available=each-14;stroke(x0,top,x1,top,grid);
+  const values=s.plots.flatMap(p=>p.values.slice(start,end)),hasColumns=s.plots.some(p=>p.style==='columns');
+  if(hasColumns)values.push(0);
+  const [low,high]=bounds(values),sy=v=>top+8+(high-v)/(high-low)*available;
+  if(hasColumns)stroke(x0,sy(0),x1,sy(0),'#bdaa64');
+  for(const p of s.plots){
+   const visible=p.values.slice(start,end);
+   if(p.style!=='columns'){poly(visible,sy,p.color,p.width);continue}
+   const zero=sy(0);ctx.fillStyle=p.color;
+   visible.forEach((value,i)=>{
+    if(!Number.isFinite(value)||value===0)return;
+    const at=sy(value);ctx.fillRect(x(i)-bodyW/2,Math.min(at,zero),bodyW,Math.abs(at-zero));
+   });
+  }
+  txt(s.title,x0+3,top+9,'#aab3ba');txt(num(high),x1+5,top+8);if(each>40)txt(num(low),x1+5,top+each-9);
  });
  const displayedPeriod=listingView&&!listingView.native&&!listingView.detail&&periods[activePeriod]<historyDay?'1d':activePeriod;
  for(let j=0;j<ticks;j++){
@@ -1271,7 +1292,7 @@ function screenWma(a,n){return screenWindow(a,n,w=>w.reduce((s,v,i)=>s+v*(i+1),0
 function screenDivide(n,d){return Number.isFinite(n)&&Number.isFinite(d)&&d!==0?n/d:NaN}
 function screenMetrics(includeEditor=true){
  const defs=new Map(),ma='均线与趋势',osc='振荡指标',volume='价格与量能',vol='波动与通道';
- const add=(id,label,group,compute,min=1)=>defs.set(id,{id,label,group,compute,min});
+ const add=(id,label,group,compute,min=1,plot)=>defs.set(id,{id,label,group,compute,min,plot});
  const avg=(series,n,type='sma')=>rollingSeries(series,n,type);
  const col=key=>ctx=>ctx.bars.map(b=>b[key]);
  for(const [id,label] of [['open','开盘价'],['high','最高价'],['low','最低价'],['close','收盘价'],['volume','本期成交量']])add(id,label,volume,col(id));
@@ -1361,6 +1382,28 @@ function screenMetrics(includeEditor=true){
  add('thsMacdBar','同花顺 MACD · 双倍柱差',osc,c=>c.get('hist').map(v=>v*2));
  for(const n of [14,25,99,144])add('thsEma'+n,'有福均线 · EMA '+n,ma,c=>avg(c.get('close'),n,'ema'),n);
  add('thsBbi','BBI（3、6、12、24）',ma,c=>{const lines=[3,6,12,24].map(n=>avg(c.get('close'),n));return c.bars.map((_,i)=>screenMean(lines.map(line=>line[i])))});
+ const accumulationGroup='同花顺 · 主力真吸货';
+ add('thsAccumulation','主力真吸货 · 主力吸货',accumulationGroup,c=>{
+  const lows=c.get('low'),closes=c.get('close'),change=lows.map((v,i)=>v-lows[i-1]);
+  const distance=thsSma(change.map(Math.abs),3,1),rises=thsSma(change.map(v=>Math.max(0,v)),3,1);
+  // The original IF tests the numeric close multiplied by 1.2, not a percentage change.
+  const pressure=avg(distance.map((v,i)=>100*screenDivide(v,rises[i])*(closes[i]!==0?10:0.1)),3,'ema');
+  const low38=avg(lows,38,'lowest'),highPressure=avg(pressure,38,'highest'),low90=avg(lows,90,'lowest');
+  const pulses=lows.map((v,i)=>{
+   if(!Number.isFinite(low38[i]))return NaN;
+   return v<=low38[i]?(pressure[i]+2*highPressure[i])/2:0;
+  });
+  return avg(pulses,3,'ema').map((v,i)=>Number.isFinite(low90[i])?v/618*Number(low90[i]!==0):NaN);
+ },90,{style:'columns',color:'#f86bcc'});
+ add('thsAccumulationRisk','主力真吸货 · 风险',accumulationGroup,c=>{
+  const location=position(c.get('close'),c.get('high'),c.get('low'),21);
+  return thsSma(thsSma(location,13,8),13,8).map(Math.ceil);
+ },21,{color:'#58cf82',width:2});
+ add('thsAccumulationSwing','主力真吸货 · 涨跌',accumulationGroup,c=>{
+  const location=position(c.get('close'),c.get('high'),c.get('low'),27);
+  const fast=thsSma(location,5,1),slow=thsSma(fast,3,1);
+  return avg(fast.map((v,i)=>3*v-2*slow[i]),5);
+ },31,{color:'#f1787e',width:2});
  add('sqMom','Squeeze Momentum 动量',osc,c=>{
   const mean=c.get('sma20'),mid=c.get('dcMid');
   const values=c.bars.map((b,i)=>b.close-(mean[i]+mid[i])/2);
@@ -1589,7 +1632,7 @@ function setupScreener(){
 const tvFolder='https://www.tradingview.com/support/folders/43000587405-built-in-indicators/';
 const directoryLabels={"1 year active supply %":"一年活跃供应量占比","24-hour Volume":"24 小时成交量","Accumulation Distribution (ADL)":"累积派发线","Active addresses with contracts":"活跃地址与合约","Addresses with balance ≥ X (% of supply)":"持仓地址占供应量比重","Addresses with balance ≥ X (USD)":"持仓地址余额（美元）","Advance/Decline Line":"腾落线","Advance/Decline Ratio":"涨跌家数比率","Advance/Decline Ratio (Bars)":"涨跌比（K 线）","Analyst price forecast":"分析师价格预测","Arnaud Legoux Moving Average":"阿诺勒古移动平均线","Aroon Indicator":"阿隆指标","Aroon Oscillator":"阿隆振荡器","Auto fib extension":"自动斐波那契扩展","Auto Fib Retracement":"自动斐波那契回撤","Auto key levels":"自动关键价位","Auto Pitchfork":"自动干草叉","Auto trendlines":"自动趋势线","Average Daily Range (ADR) indicator":"平均日内波幅","Average Directional Index (ADX)":"平均趋向指数","Average transaction volume":"平均交易量","Average True Range (ATR)":"平均真实波幅","Awesome Oscillator (AO)":"动量震荡指标","Balance of Power (BOP)":"均势指标","Basis":"基差","BBTrend":"布林带趋势","Block height":"区块高度","Blocks mined":"已挖区块数","Bollinger Bands (BB)":"布林带","Bollinger Bands %b (%b)":"布林带百分比","Bollinger BandWidth (BBW)":"布林带宽度","Bollinger Bars":"布林 K 线","Bull Bear Power":"多空力量","Chaikin Money Flow (CMF)":"蔡金资金流量","Chaikin Oscillator":"蔡金振荡器","Chande Kroll Stop":"钱德克罗尔止损","Chande Momentum Oscillator (CMO)":"钱德动量振荡器","Chandelier Exit":"吊灯止损","Chop Zone":"震荡区域","Choppiness Index (CHOP)":"震荡指数","Commodity Channel Index (CCI)":"商品通道指数","Connors RSI (CRSI)":"康纳相对强弱指数","Coppock Curve":"估波曲线","Correlation Coefficient (CC)":"相关系数","Created UTXOs":"已创建 UTXO","Cumulative Volume Delta":"累计成交量差","Cumulative Volume Index (CVI)":"累积成交量指数","Detrended Price Oscillator (DPO)":"区间震荡线","Difficulty":"挖矿难度","Directional Movement (DMI)":"趋向指标","Dividend Yield":"股息率","Donchian Channels (DC)":"唐奇安通道","Double Exponential Moving Average (EMA)":"双指数移动平均线","Ease of Movement (EOM)":"简易波动指标","El Salvador Government balance":"萨尔瓦多政府余额","Elder's Force Index (EFI)":"艾尔德力量指数","Envelope (ENV)":"均线包络线","ETF balances":"ETF 余额","ETF flows":"ETF 资金流","Ethereum new deposits":"以太坊新增存款","Ethereum new unique depositors":"以太坊新增独立存款者","Ethereum new value staked":"以太坊新增质押价值","Ethereum total number of deposits":"以太坊存款总数","Ethereum total unique depositors":"以太坊独立存款者总数","Ethereum total value staked":"以太坊总质押价值","Exponential Moving Average":"指数移动平均线","Fisher Transform":"费雪变换","Funding rate: a guide to market sentiment":"资金费率","Hash Rate":"哈希率","Held tokens in addresses ≥ X (% of supply)":"地址持币占供应量比重","Held tokens in addresses ≥ X (tokens)":"地址持币量","Held tokens in addresses ≥ X (USD)":"地址持币价值（美元）","Historical Volatility":"历史波动率","Hull Moving Average":"赫尔移动平均线","Ichimoku Cloud":"一目均衡表","Index price":"指数价格","Kaufman's Adaptive Moving Average (KAMA)":"考夫曼自适应均线","Keltner Channels (KC)":"肯特纳通道","Klinger Oscillator":"克林格振荡器","Know Sure Thing (KST)":"确然指标","Large transaction volume":"大额交易量","Learn using seasonals":"季节性图表使用说明","Least Squares Moving Average":"最小二乘移动平均线","Linear Regression":"线性回归","Liquidation data: what to watch and why it matters":"强平数据","Long / Short Ratio Accounts":"账户多空比","Long Short Accounts %":"多空账户占比","MA Cross":"均线交叉","Mark price":"标记价格","Mass Index":"梅斯指标","McGinley Dynamic":"麦金利动态指标","Mean block interval":"平均出块间隔","Mean block size in bytes":"平均区块大小","Mean gas used":"平均 Gas 用量","Mean transaction fees":"平均交易手续费","Mean transaction gas limit":"平均交易 Gas 限额","Mean transaction gas price":"平均交易 Gas 价格","Mean transaction size in bytes":"平均交易大小","Mean transfer volume":"平均转账量","Mean UTXO value created":"新建 UTXO 平均价值","Mean UTXO value spent":"已花费 UTXO 平均价值","Median":"中位数","Median block interval":"出块间隔中位数","Median gas used":"Gas 用量中位数","Median transaction fees":"交易费用中位数","Median transaction gas limit":"交易 Gas 限额中位数","Median transaction gas price":"交易 Gas 价格中位数","Median transfer volume":"转账量中位数","Median UTXO value created":"新建 UTXO 价值中位数","Median UTXO value spent":"已花费 UTXO 价值中位数","Momentum":"动量指标","Money Flow (MFI)":"资金流量指数","Moon Phases":"月相","Moving average convergence divergence (MACD) indicator":"指数平滑异同移动平均线","Moving Average Ribbon":"移动平均线带","Moving Averages":"移动平均线","MovingAvg Cross":"移动平均交叉","MovingAvg2Line Cross":"双均线交叉","Multi-Time Period Charts indicator":"多周期图表","Negative Volume Index (NVI)":"负成交量指数","Net Volume":"净成交量","On Balance Volume (OBV)":"能量潮","Open Interest":"未平仓量","Parabolic SAR (SAR)":"抛物线转向指标","Percentage Price Oscillator (PPO)":"百分比价格振荡器","Percentage Volume Oscillator (PVO)":"百分比成交量振荡器","Performance":"表现","Pivot Points High Low":"高低枢轴点","Pivot Points Standard":"标准枢轴点","Positive Volume Index (PVI)":"正成交量指数","Power-Law Model":"幂律模型","Premium":"溢价","Price Momentum Oscillator (PMO)":"价格动量振荡器","Price target - indicator":"目标价格","Price Volume Trend (PVT)":"量价趋势指标","Pring's Special K":"普林格特别指标","Rank Correlation Index (RCI)":"秩相关指数","Rate of Change (ROC)":"变化率","RCI Ribbon":"秩相关指数带","Realized market cap":"已实现市值","Receiving addresses":"接收地址","Relative Strength Index (RSI)":"相对强弱指数","Relative Vigor Index":"相对活力指数","Relative Volatility Index":"相对波动率指数","Relative Volume at Time":"时段相对成交量","Rob Booker - ADX Breakout":"Rob Booker 趋向突破","Rob Booker - Knoxville Divergence":"Rob Booker 诺克斯维尔背离","Rob Booker Intraday Pivot Points":"Rob Booker 日内枢轴","Rob Booker Missed Pivot Points":"Rob Booker 错失枢轴","Rob Booker Reversal":"Rob Booker 反转","Rob Booker Ziv Ghost Pivots":"Rob Booker 幽灵枢轴","RSI divergence indicator":"RSI 背离","RVT ratio, 90 days":"90 天 RVT 比率","Seasonality":"季节性","Sending addresses":"发送地址","Simple Moving Average":"简单移动平均线","SMI Ergodic Indicator":"SMI 遍历指标","SMI Ergodic Oscillator":"SMI 遍历振荡器","Smoothed Moving Average":"平滑移动平均线","Spent Output Profit Ratio (SOPR)":"已花费输出利润率","Spent UTXOs":"已花费 UTXO","Stochastic (STOCH)":"随机指标","Stochastic Momentum Index (SMI)":"随机动量指数","Stochastic RSI (STOCH RSI)":"随机相对强弱指数","Stock-to-Flow Ratio in USD":"存量流量比（美元）","Supertrend":"超级趋势","Supply Equality Ratio":"供应平等比率","Supply in Profit":"盈利中的供应量","Technical Ratings":"技术评级","Time Weighted Average Price":"时间加权平均价","Top trader long/short accounts":"大户多空账户","Top trader long/short accounts ratio":"大户账户多空比","Top trader long/short positions":"大户多空持仓","Top trader long/short positions ratio":"大户持仓多空比","Total block size in bytes":"总区块大小","Total gas used":"总 Gas 用量","Total transactions size in bytes":"交易总大小","Total UTXO value created":"新建 UTXO 总价值","Total UTXO value spent":"已花费 UTXO 总价值","Total UTXOs":"UTXO 总数","Trading Sessions":"交易时段","Transaction fees":"交易手续费","Transaction rate":"交易速率","Transfer count":"转账次数","Transfer rate":"转账速率","Trend Strength Index":"趋势强度指数","Triple EMA":"三重指数移动平均线","TRIX":"三重指数平滑平均线","True Strength Index":"真实强弱指数","Ulcer Index":"溃疡指数","Ultimate Oscillator (UO)":"终极振荡指标","Understanding crypto open interest":"加密合约未平仓量","Up/Down Volume":"上涨和下跌成交量","US spot crypto ETF balances":"美国现货加密 ETF 余额","US spot crypto ETF flows":"美国现货加密 ETF 资金流","Visible Average Price":"可见均价","Volatility Stop":"波动率止损","Volume":"成交量","Volume Delta":"成交量差","Volume Weighted Average Price (VWAP)":"成交量加权平均价","Volume-Weighted Moving Average (VWMA)":"成交量加权移动平均线","Vortex Indicator":"旋涡指标","VWAP Auto Anchored":"自动锚定 VWAP","Weighted Moving Average":"加权移动平均线","Williams %R (%R)":"威廉指标","Williams Alligator":"威廉鳄鱼线","Williams fractal indicator":"威廉分形","Woodies CCI":"伍迪顺势指标","Zigzag indicator":"之字转向指标"};
 const builtInTitles=Object.keys(directoryLabels);
-const catTrend='均线与趋势',catOsc='动量与振荡',catVol='波动与通道',catQty='成交量',catChain='链上与市场',catOther='其他指标';
+const catTrend='均线与趋势',catOsc='动量与振荡',catVol='波动与通道',catQty='成交量',catFunds='资金进出',catChain='链上与市场',catOther='其他指标';
 const featuredIndicators=[
  ['Relative Strength Index (RSI)','相对强弱指数','rsi',43000502338,catOsc,'rsi','14 根 K 线，按上涨和下跌幅度衡量动量。'],
  ['Moving average convergence divergence (MACD) indicator','MACD 指数平滑异同移动平均线','macd',43000502344,catOsc,'macd signal hist','12 / 26 / 9，显示快慢均线差、信号线和柱差的数值。'],
@@ -1647,6 +1690,7 @@ const directoryIndicators=builtInTitles.filter(title=>!featuredTitles.has(title)
 }));
 const thsHome='https://poi.10jqka.com.cn/default/index/index/channel/phb/';
 const thsIndicators=[
+ [11597,'主力真吸货','股神龙***',catFunds,'thsAccumulation thsAccumulationRisk thsAccumulationSwing',false,'粉色柱表示由最低价变化推算的主力吸货强度，绿色线为风险，红色线为涨跌。三项均可用于回测和筛选。'],
  [329,'超前MACD','同花顺小牛',catOsc,'thsEarlyFast thsEarlySignal thsEarlyBar',false,'已适配快线、信号线与柱差三项数值。原作另绘制低位交叉、二次交叉及背离标记。'],
  [629,'有福均线','同花顺小牛',catTrend,'thsEma14 thsEma25 thsEma99 thsEma144',true,'已适配工作线、二号线、八号线和一号线。原作还使用指数行情、其他长周期均线及图形标记。'],
  [53204,'MACD买入指标','mo_220******',catOsc,'macd signal thsMacdBar',false,'已适配 DIFF、DEA 与双倍柱差。原作另有柱体配色、顶底背离和金叉标注。'],
@@ -1725,7 +1769,10 @@ function marketChartStudies(bars){
  for(const id of marketActive){
   const entry=marketCatalog.get(id);if(!entry?.outputs.length)continue;
   if(entry.source){try{studies.push({...pine(entry.source,bars),id,market:true,title:entry.name})}catch{}continue}
-  const plots=entry.outputs.map((key,i)=>({name:marketDefs.get(key).label,color:studyColors[i%studyColors.length],width:1.5,values:ctx.get(key)}));
+  const plots=entry.outputs.map((key,i)=>{
+   const def=marketDefs.get(key);
+   return {name:def.label,color:studyColors[i%studyColors.length],width:1.5,...def.plot,values:ctx.get(key)};
+  });
   studies.push({id,market:true,title:entry.name,overlay:entry.overlay,plots});
  }
  return studies;
@@ -1765,6 +1812,10 @@ function marketForm(entry,link){
 function marketFormLanguage(){const ths=indicatorLink($('imUrl').value)?.kind==='ths'||(!$('imUrl').value&&marketUi.tab==='ths');$('imFormulaPane').hidden=!ths;$('imCodeLabel').textContent=ths?'同花顺公式源码（选填）':'Pine 源码（选填）'}
 // These formulas document the numeric outputs of screenMetrics, which both the chart and the screener use.
 const calculationNotes={
+ 'ths-11597':[
+  '按同花顺 v.1 公式，仅使用最高价、最低价和收盘价。本站按完整窗口计算，吸货柱至少需要 90 根 K 线。',
+  '吸货柱　平滑相邻最低价的变动幅度和上升幅度，求两者比值。在 38 根内触及新低或前低时，用该比值的平滑值和近期峰值计算脉冲，再作指数平滑。\n风险线　取收盘价在 21 根高低区间的位置，连续两次按 8/13 权重平滑，最后向上取整。\n涨跌线　取收盘价在 27 根区间的位置，分别按 1/5 和 1/3 顺序平滑，将快线的三倍减去慢线的两倍，再取 5 根均值。',
+  '原作的七层吸筹柱高度相同，本站合绘为一组柱。数值来自价格变化，原作未指定固定的买卖阈值。'],
  rsi:['收盘价，周期 14。','变化 = 本根收盘 − 前收盘\nU = RMA(max(变化, 0), 14)\nD = RMA(max(−变化, 0), 14)\nRSI = 100 − 100 / (1 + U / D)','RMA 从 14 个涨跌值的均值开始，之后每根以 1/14 的权重更新。只有上涨时取 100，涨跌均为零时留空。'],
  macd:['收盘价，快线 12、慢线 26、信号 9。','DIF = EMA(C,12) − EMA(C,26)\nDEA = EMA(DIF,9)\n柱差 = DIF − DEA','DIF 与 DEA 的交叉反映快慢趋势差的变化。本站在第 26 根开始显示 DIF，第 34 根开始显示信号线和柱差。'],
  bb:['收盘价，窗口 20，标准差倍数 2。','中轨 = SMA(C,20)\nσ = sqrt(Σ(C − 中轨)² / 20)\n上轨 / 下轨 = 中轨 ± 2σ','三条输出与价格同单位。收盘价离均值越分散，通道越宽。'],
@@ -1956,7 +2007,7 @@ function setupIndicatorMarket(){
   const board=$('imThsBoard'),button=$('imThsBrowse'),open=board.hidden;board.hidden=!open;button.setAttribute('aria-expanded',String(open));button.textContent=open?'收起官方排行':'站内浏览官方排行';
   if(open&&!board.children.length){const frame=elm('iframe');frame.title='同花顺官方指标排行榜';frame.src=thsHome;frame.referrerPolicy='no-referrer';board.append(frame,elm('p','imInfo','若官方页面未显示，可点击「在同花顺打开」。'))}
  };
- for(const category of [catTrend,catOsc,catVol,catQty,catChain,catOther])scrOpt($('imCategory'),category,category);
+ for(const category of [catTrend,catOsc,catVol,catQty,catFunds,catChain,catOther])scrOpt($('imCategory'),category,category);
  for(const button of $('imTabs').children)button.onclick=()=>{marketUi.tab=button.dataset.kind;marketUi.page=0;marketInfo('');renderMarket()};
  $('imQuery').oninput=()=>{marketUi.query=$('imQuery').value;marketUi.page=0;marketInfo('');renderMarket()};
  $('imCategory').onchange=()=>{marketUi.category=$('imCategory').value;marketUi.page=0;marketInfo('');renderMarket()};
@@ -1965,10 +2016,12 @@ function setupIndicatorMarket(){
  $('imUrl').oninput=marketFormLanguage;$('imCancel').onclick=()=>{$('imForm').hidden=true};$('imForm').onsubmit=importMarketEntry;
  if(typeof location!=='undefined'){
   const openHash=()=>{
-   if(!['#indicators','#indicators/import','#indicators/ths'].includes(location.hash))return;
-   if(!$('indicatorMarket').open)openIndicatorMarket();
-   if(location.hash==='#indicators/import')marketForm();
-   if(location.hash==='#indicators/ths'){marketReveal('ths-329','ths');renderMarket()}
+   const hash=location.hash,match=/^#indicators\/ths\/([1-9]\d*)$/.exec(hash);
+   const thsId=match?'ths-'+match[1]:hash==='#indicators/ths'?'ths-329':'';
+   if(thsId){if(!marketCatalog.has(thsId))return;marketReveal(thsId,'ths')}
+   else if(!['#indicators','#indicators/import'].includes(hash))return;
+   openIndicatorMarket();
+   if(hash==='#indicators/import')marketForm();
   };
   openHash();if(typeof window!=='undefined')window.addEventListener('hashchange',openHash);
  }
