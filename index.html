@@ -74,7 +74,11 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
 .historyRange{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 14px;border-top:1px solid var(--line);font-size:12px}.historyRange[hidden],.historyRange [hidden]{display:none!important}.historyRange strong{font-weight:500;color:var(--dim);margin-right:4px}.historyRange button{border:1px solid var(--line);border-radius:5px;padding:3px 9px}.historyRange button[aria-pressed=true]{border-color:var(--gold-line);color:var(--gold);background:var(--gold-soft)}#rangeStatus{color:var(--dim);font-variant-numeric:tabular-nums;margin-left:auto}@media(max-width:680px){#rangeStatus:not(:empty){flex-basis:100%;margin-left:0}}
 </style>
 <link rel="stylesheet" href="./strategy-tools.css?v=343510b6">
-<script defer src="./strategy-tools.js?v=ed5b1b52"></script>
+<script defer src="./strategy-tools.js?v=1a8707e269a9"></script>
+<link rel="stylesheet" href="./trend-system.css?v=ae6cdd2434ca">
+<script defer src="./trend-engine.js?v=6614a7b79e25"></script>
+<script defer src="./trend-bridge.js?v=205f7a9c9a4d"></script>
+<script defer src="./trend-system.js?v=cdb1a7608561"></script>
 </head>
 <body>
 <svg style="display:none" aria-hidden="true"><defs>
@@ -100,6 +104,7 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
   <button type="button" id="indicatorMarketBtn" aria-haspopup="dialog" aria-controls="indicatorMarket"><svg aria-hidden="true"><use href="#i-indicators"/></svg>指标市场</button>
   <button type="button" id="screenBtn" aria-haspopup="dialog" aria-controls="screenDialog"><svg aria-hidden="true"><use href="#i-filter"/></svg>市场筛选</button>
   <button type="button" id="btOpen" aria-haspopup="dialog" aria-controls="btDialog"><svg aria-hidden="true"><use href="#i-backtest"/></svg>指标回测</button>
+  <button type="button" id="trendOpen" aria-haspopup="dialog" aria-controls="trendDialog"><svg aria-hidden="true"><use href="#i-chart"/></svg>趋势交易</button>
   <button type="button" id="pickOpen" aria-haspopup="dialog" aria-controls="pickDialog"><svg aria-hidden="true"><use href="#i-strategies"/></svg>策略筛选标的</button>
   <button type="button" id="topEditor" aria-haspopup="dialog" aria-controls="editorDialog"><svg aria-hidden="true"><use href="#i-code"/></svg>指标编辑器</button>
  </nav>
@@ -128,6 +133,7 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
  <section class="chartcard" id="chartcard">
   <div class="chartHead"><div class="chartTitle"><span class="miniBars">▥</span><h2>价格走势</h2></div><div class="chartActions"><button id="chartType" class="icon" title="切换 K 线 / 折线" aria-label="切换 K 线 / 折线"><svg><use href="#i-candle"/></svg></button><span></span><button id="expand" class="icon" title="展开图表" aria-label="展开图表"><svg><use href="#i-expand"/></svg></button></div></div>
   <div class="toolbar"><div class="periods" id="periods"></div><span class="feed" id="feed" role="status"></span></div>
+  <div id="trendChartStatus" hidden role="status"></div>
  <div class="chartLegend" id="legend"></div><div class="ohlc" id="ohlc"><span>开 <b></b></span><span>高 <b></b></span><span>低 <b></b></span><span>收 <b></b></span></div>
   <div class="plot" id="plot">
    <canvas id="canvas" tabindex="0" aria-label="行情图。上下拖动缩放当前图的纵轴，左右拖动或按左右方向键平移，加减键缩放时间轴"></canvas>
@@ -1047,7 +1053,7 @@ function drawChart(){
  stroke(x1,0,x1,axisY,grid);stroke(x0,axisY,x1,axisY,grid);
  if(!n){state.geom=null;syncValueAxes([],x1);syncPaneDividers(null);return}
  function bounds(nums){let lo=Infinity,hi=-Infinity;for(const v of nums)if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v)}if(!Number.isFinite(lo))return [0,1];const pad=(hi-lo)*.06||Math.max(Math.abs(lo)*.005,.01);return [lo-pad,hi+pad]}
- const [lo,hi]=axisRange('price','价格',0,mainH,bounds([...bars.flatMap(b=>[b.low,b.high]),...over.flatMap(p=>p.values.slice(start,end))]));
+ const [lo,hi]=axisRange('price','价格',0,mainH,bounds([...bars.flatMap(b=>[b.low,b.high]),...over.flatMap(p=>p.values.slice(start,end)),...(window.trendChartBounds?.(bars)??[])]));
  const y=v=>8+(hi-v)/(hi-lo)*(mainH-16);state.geom={start,n,spacing,x0,x1,axisY,w,panes:valueAxes};
  const crosshair=$('crosshair');crosshair.style.left=x0+'px';crosshair.style.width=(x1-x0)+'px';crosshair.style.height=axisY+'px';
  const priceLabel=v=>axisNumber(v,(hi-lo)/5);
@@ -1064,6 +1070,7 @@ function drawChart(){
  if(state.line)poly(bars.map(b=>b.close),y,colors.blue,2);
  else bars.forEach((b,i)=>{const c=b.close>=b.open?pos:neg;stroke(x(i),y(b.high),x(i),y(b.low),c);ctx.fillStyle=c;ctx.fillRect(x(i)-bodyW/2,Math.min(y(b.open),y(b.close)),bodyW,Math.max(1,Math.abs(y(b.open)-y(b.close))))});
  over.forEach(p=>poly(p.values.slice(start,end),y,p.color,p.width));
+ window.drawTrendOverlay?.({ctx,bars,x,y,mainH,x0,x1,spacing});
  const last=bars[n-1];const lastY=y(last.close),lastCol=last.close>=last.open?pos:neg;
  ctx.setLineDash([3,4]);stroke(x0,lastY,x1,lastY,lastCol+'aa');ctx.restore();
  if(lastY>=8&&lastY<=mainH-8){
@@ -1321,6 +1328,7 @@ async function refreshContractStats(a,token){
  }finally{if(statsToken===token)statsToken=0}
 }
 function feed(){
+ if(window.TrendBridge?.chartActive()){window.TrendBridge.paintChartStatus();return}
  const live=Date.now()-lastStream<20000&&lastStream>0;
  let label='连接行情中',kind='';if(sample){label='历史快照';kind='stale'}else if(pollFailed&&(!live||!state.bars.length)){label=state.bars.length?'连接中断 · 缓存':'数据源未连接';kind='stale'}
  else if(state.bars.length&&(chartAt||live)){if(live){label='实时推送';kind='live'}else{label=active.market==='stock'?'行情轮询 · 10秒':'行情轮询 · 15秒';kind='live'}}
@@ -1369,6 +1377,7 @@ function scheduleScreen(barsChanged=false){
  const wait=150-(performance.now()-lastPaint);if(wait>0)setTimeout(paint,wait);else paint();
 }
 function syncPrimaryStream(){
+ if(window.TrendBridge?.chartActive())return;
  const p=chartInputPeriod(),token=epoch;
  if(document.hidden||active.market!=='crypto'||streamPeriod===p)return;
  stopStream();streamPeriod=p;
@@ -1394,6 +1403,7 @@ function tick(token,bar,q,time){
  }
 }
 async function getHistory(){
+ if(window.TrendBridge?.chartActive())return;
  const token=epoch;if(historyJob===token)return;historyJob=token;const a=active,p=chartInputPeriod(),began=Date.now();
  nextBars=began+(a.market==='stock'?10000:15000);historyCancel=new AbortController();
  if(listingView)pollDetail(listingView);
@@ -1444,6 +1454,7 @@ function refreshQuotes(){
  }
 }
 function choose(a,p=activePeriod){
+ window.TrendBridge?.clearChart(false);
  historyCancel?.abort();
  if(listingView){listingView.cancel.abort();clearTimeout(listingView.detailTimer);listingView.stopDetail?.();listingView=null}
  stopStream();stopStream=()=>{};streamPeriod=null;active=a;const available=a.market==='stock'?Object.keys(stockPeriods):cryptoPeriods;
