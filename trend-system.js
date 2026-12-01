@@ -21,7 +21,7 @@
   dialog.setAttribute('aria-labelledby','trTitle');
   dialog.innerHTML = `
     <header class="tr-header"><div><p class="tr-eyebrow">TREND RESEARCH</p><h2 id="trTitle">趋势交易</h2><p class="tr-subtitle">做多 · 空仓 · 做空，让每一次仓位变化都有依据</p></div><button type="button" id="trClose" class="tr-close" aria-label="关闭趋势交易">×</button></header>
-    <div class="tr-intro"><span>多空回测</span><span>收盘决策 / 下一根成交</span><span>无实盘下单</span></div>
+    <div class="tr-intro"><span>多空回测与模拟盘</span><span>回测按下一根成交 / 模拟盘按实时报价成交</span><span>不使用真实资金</span></div>
     <form id="trForm">
       <div class="tr-settings">
         <label class="tr-asset">交易标的<select id="trAsset"></select></label>
@@ -29,11 +29,14 @@
         <label>交易方向<select id="trMode"><option value="both">多空双向</option><option value="long">只做多 / 空仓</option><option value="short">只做空 / 空仓</option></select></label>
         <label>回测 K 线数<input id="trCount" type="number" min="100" max="5000" step="100" value="1500" required></label>
         <label>初始资金<input id="trCapital" type="number" min="100" max="1000000000" step="100" value="10000" required></label>
-        <label>单笔风险 %<input id="trRisk" type="number" min="0.05" max="5" step="0.05" value="0.5" required></label>
-        <label>单边手续费 %<input id="trFee" type="number" min="0" max="2" step="0.01" value="0.1" required></label>
-        <label>单边滑点 %<input id="trSlip" type="number" min="0" max="5" step="0.01" value="0.05" required></label>
+        <label>单笔风险 %<input id="trRisk" type="number" min="0.05" max="5" step="0.05" value="0.5" required><small>计划止损损失占账户权益的比例</small></label>
+        <label>成交成本<select id="trCostPreset"><option value="auto">使用模拟预设</option><option value="custom">自定义费率和滑点</option></select></label>
+        <label>单边手续费 %<input id="trFee" type="number" min="0" max="2" step="0.01" value="0.05" required readonly></label>
+        <label>单边滑点 %<input id="trSlip" type="number" min="0" max="5" step="0.01" value="0.02" required readonly></label>
         <label>ATR 止损倍数<input id="trATR" type="number" min="0.5" max="10" step="0.5" value="3" required></label>
       </div>
+      <p class="tr-note" id="trRiskExplain"></p>
+      <details class="tr-rules"><summary>单笔风险、手续费与滑点是什么？</summary><p>单笔风险用于按止损距离计算仓位。例如账户 10,000 USDT、单笔风险 0.5%，计划止损损失约为 50 USDT；止损距离越远，开仓数量越小。跳空、断线或成本变化可能使实际模拟损失超过计划值。</p><p>手续费是每次成交按名义金额收取的费用，开仓和平仓各收一次。使用模拟预设时，U 本位永续按单边 0.05%、现货按单边 0.10% 估算；这不是读取你个人账户的费率。VIP、BNB 抵扣和活动费率可切换自定义。<a href="https://www.binance.com/en/support/faq/detail/360033544231" target="_blank" rel="noopener noreferrer">Binance 费用说明</a></p><p>滑点是参考价格与实际成交价的偏差。本系统默认每边额外 0.02% 作为模拟假设，可自定义。模拟盘先按买一／卖一报价成交，再加这部分残余滑点；价差、交易量和网络延迟都会影响真实成交。这些默认值让你无需每次填写，保留设置是为了适配不同成交条件。</p></details>
       <details class="tr-rules"><summary>策略规则、概率口径与参考来源</summary><p>EMA20 / EMA50 过滤趋势，收盘突破此前 20 根高低点入场。连续两根收盘穿越 EMA20，或触及保护止损时退出。保护线只向盈利方向移动，反手先平仓再开仓，最大名义仓位为账户净值的 1 倍。现货仅支持做多与空仓，多空交易请选择 U 本位永续。</p><p>历史条件胜率只统计当时已经结束的交易，并按方向与市场特征匹配。至少 12 笔匹配样本才显示估计值及 95% 区间。它是策略交易盈利概率的历史估计，不等同于下一根 K 线上涨概率。</p><p>价值判断采用「胜率 × 平均盈利 − 败率 × 平均亏损 − 交易成本」。结果中净盈利与净亏损已扣交易成本，不能再重复扣除；成本前分解单独列出。样本不足时不以指标评分替代概率。</p><p>参考 <a href="https://x.com/Dan1ro0/status/2127502828386345436" target="_blank" rel="noopener noreferrer">Dan1ro0 的概率建模思路</a>，借鉴相似动量、波动状态分组，以及 Beta-Binomial 更新与不确定性。原文研究 Polymarket 短周期二元市场，本系统不沿用其二元赔率或收益声明。Beta(1,1) 后验作为补充估计，不与经验胜率混算净期望。</p></details>
       <div class="tr-controls"><label class="tr-check"><input type="checkbox" id="trPositive" checked>仅在历史净期望为正且样本充足时开仓</label><div><button type="button" id="trCancel" hidden>取消</button><button class="tr-primary" id="trRun" type="submit">运行趋势回测</button></div></div>
     </form>
@@ -54,7 +57,7 @@
     </div>`;
   document.body.append(dialog);
 
-  const preferenceIds = ['trPeriod','trMode','trCount','trCapital','trRisk','trFee','trSlip','trATR','trPositive'];
+  const preferenceIds = ['trPeriod','trMode','trCount','trCapital','trRisk','trFee','trSlip','trATR','trPositive','trCostPreset'];
   for (const id of preferenceIds) {
     if (!(id in preferences)) continue;
     if ($(id).type === 'checkbox') $(id).checked = preferences[id] === true;
@@ -82,6 +85,14 @@
     for (const option of $('trMode').options) option.disabled = spot && option.value !== 'long';
     if (spot) $('trMode').value = 'long';
     $('trMode').title = spot ? '现货只支持做多与空仓；多空回测请选择 U 本位永续。' : '';
+    updateCosts();
+  }
+  function updateCosts(){
+    const automatic=$('trCostPreset').value!=='custom',asset=assets.find(a=>a.id===$('trAsset').value);
+    $('trFee').readOnly=automatic;$('trSlip').readOnly=automatic;
+    if(automatic){$('trFee').value=asset?.kind?'0.05':'0.10';$('trSlip').value='0.02';}
+    const budget=Number($('trCapital').value)*Number($('trRisk').value)/100;
+    $('trRiskExplain').textContent='按初始资金计算，每笔计划风险约 '+fmt(budget)+' USDT；模拟盘会按最新账户权益和止损距离重新计算数量。';
   }
   function open() {
     try { fillAssets(); } catch (error) { $('trStatus').textContent = error.message; }
@@ -256,6 +267,8 @@
     finally { $('trChart').disabled = false; }
   };
   $('trAsset').addEventListener('change',enforceMarketMode);
+  $('trCostPreset').addEventListener('change',updateCosts);
+  for(const id of ['trCapital','trRisk'])$(id).addEventListener('input',updateCosts);
   for (const id of ['trAsset',...preferenceIds]) $(id).addEventListener('change',markStale);
   for (const id of ['trCount','trCapital','trRisk','trFee','trSlip','trATR']) $(id).addEventListener('input',markStale);
   const trigger = $('trendOpen'); if (trigger) trigger.addEventListener('click',open);

@@ -2,6 +2,7 @@
   'use strict';
   let chart = null;
   const contextCache = new Map();
+  const liveFundingCache = new Map();
   const coinIds = {BTC:'bitcoin',ETH:'ethereum',SOL:'solana',BNB:'binancecoin',XRP:'ripple',ADA:'cardano',DOGE:'dogecoin',AVAX:'avalanche-2',LINK:'chainlink',DOT:'polkadot',LTC:'litecoin',SUI:'sui',TRX:'tron',TON:'the-open-network'};
   const direction = {long:'持多',short:'持空',flat:'空仓'};
   const actions = {openLong:['开多','#00865e'],closeLong:['平多','#dc7200'],openShort:['开空','#e42d57'],closeShort:['平空','#7550de']};
@@ -75,6 +76,42 @@
     $('empty').hidden=true;
   }
   window.TrendBridge = {
+    live:async(a,tf,signal,{sinceFunding}={})=>{
+      if(!eligible(a))throw Error('模拟盘仅支持 USDT 现货或 U 本位永续。');
+      const [book,rows,server]=await Promise.all([
+        request(binanceUrl(a,'ticker/bookTicker'),signal),
+        request(binanceUrl(a,'klines',{interval:tf,limit:3}),signal),
+        request(venues[a.kind??'spot'].rest+'/time',signal)
+      ]);
+      const now=Number(server.serverTime)/1000,bid=Number(book.bidPrice),ask=Number(book.askPrice);
+      if(!Number.isFinite(now)||!(bid>0)||!(ask>=bid))throw Error('实时报价无效');
+      const bars=binanceBars(rows,Infinity),bar=bars.find(b=>b.time+periods[tf]>now)||null;
+      const closed=bars.filter(b=>b.time+periods[tf]<=now).at(-1);
+      let funding=[],fundingComplete=!a.kind;
+      if(a.kind){
+        // Re-fetch an overlap so delayed public settlements are not lost;
+        // the paper ledger deduplicates by actual funding timestamp.
+        const from=(Number.isFinite(sinceFunding)?sinceFunding:now)-86400;
+        const cached=liveFundingCache.get(a.id);
+        try{
+          if(cached&&cached.from<=from&&now-cached.at<30){funding=cached.rows.filter(f=>f.time>from);fundingComplete=cached.complete;}
+          else{
+            let start=Math.floor(from*1000)+1,finished=false;
+            for(let page=0;page<32;page++){
+              const list=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:Math.floor(now*1000),limit:1000}),signal);
+              if(!Array.isArray(list))throw Error('资金费响应无效');
+              for(const r of list)funding.push({time:Number(r.fundingTime)/1000,rate:Number(r.fundingRate),...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})});
+              if(list.length<1000){finished=true;break;}
+              const next=Number(list.at(-1).fundingTime)+1;if(next<=start)break;start=next;
+            }
+            fundingComplete=finished;
+            liveFundingCache.set(a.id,{from,at:now,rows:funding,complete:finished});
+          }
+        }catch(e){if(signal?.aborted)throw e;fundingComplete=false;}
+      }
+      signal?.throwIfAborted();
+      return {quote:{bid,ask,mark:(bid+ask)/2,time:Number(book.time)>0?Number(book.time)/1000:now},bar,closed,funding,fundingComplete,asOf:now};
+    },
     assets:()=>[...new Map([...directories.um.items.values(),...watch,...catalog].filter(eligible).map(a=>[a.id,a])).values()],
     selected:()=>eligible(active)?active:directories.um.items.get('UM:BTCUSDT'),
     period:()=>activePeriod,
