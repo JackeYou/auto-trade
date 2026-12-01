@@ -122,3 +122,91 @@ test('serialization is deterministic and malformed state/config/inputs are rejec
  assert.throws(()=>E.restore({...s,position:{...s.position,quantity:-1}}));
  assert.throws(()=>E.restore({...s,orders:[...s.orders,...s.orders]}));
 });
+
+test('asset rotation is flat-only, retains shared ledger and invalidates the old quote',()=>{
+ const active=opened();
+ assert.throws(()=>E.switchAsset(active,'UM:ETHUSDT',t+20),/持仓/);
+ const closed=E.step(active,{now:t+20,quote:quote(t+20,104,105),manualClose:true});
+ const rotated=E.switchAsset(closed,'UM:ETHUSDC',t+21);
+ assert.equal(closed.config.assetId,'UM:BTCUSDT');assert.equal(rotated.config.assetId,'UM:ETHUSDC');
+ for(const key of ['startedAt','balance','realized','fees','funding','sequence'])assert.equal(rotated[key],closed[key]);
+ assert.equal(rotated.equity,closed.balance);assert.equal(rotated.lastPrice,null);assert.equal(rotated.lastQuoteTime,null);
+ assert.equal(rotated.quality.quoteFresh,false);assert.equal(rotated.quality.fundingComplete,false);
+ assert.equal(rotated.orders.length,2);assert.equal(rotated.trades.length,1);
+ assert.ok(rotated.orders.every(o=>o.assetId==='UM:BTCUSDT'));assert.equal(rotated.trades[0].assetId,'UM:BTCUSDT');
+ assert.throws(()=>E.switchAsset(closed,'CM:BTCUSD_PERP',t+21),/币本位/);
+ assert.throws(()=>E.switchAsset(closed,'UM:ETHUSDT',t+19),/倒退/);
+});
+
+test('each asset has an independent decision cursor, without reopening before the latest exit',()=>{
+ let s=E.step(E.create(cfg,t),{now:t+10,quote:quote(t+10),decision:decision(t+10,0,{canOpen:false}),fundingComplete:true});
+ assert.equal(s.lastDecisionTime,t+10);
+ s=E.switchAsset(s,'UM:ETHUSDT',t+11);
+ assert.equal(s.lastDecisionTime,t);
+ s=E.step(s,{now:t+12,quote:quote(t+12,200,201),decision:decision(t+10),fundingComplete:true});
+ assert.equal(s.position.assetId,'UM:ETHUSDT');assert.equal(s.orders.length,1);
+ s=E.step(s,{now:t+20,quote:quote(t+20,204,205),manualClose:true});
+ assert.equal(s.lastExitTime,t+20);
+ s=E.switchAsset(s,'UM:BTCUSDT',t+21,{allowCurrentSignal:true});
+ assert.equal(s.lastDecisionTime,t+20);
+ s=E.step(s,{now:t+22,quote:quote(t+22),decision:decision(t+19),fundingComplete:true});
+ assert.equal(s.orders.length,2);assert.equal(s.position,null);
+ s=E.step(s,{now:t+23,quote:quote(t+23),decision:decision(t+23),fundingComplete:true});
+ assert.equal(s.orders.length,3);assert.equal(s.position.assetId,'UM:BTCUSDT');
+ assert.equal(s.decisionTimes['UM:ETHUSDT'],t+20);
+ assert.equal(s.decisionTimes['UM:BTCUSDT'],t+23);
+});
+
+test('funding keys include symbol and delayed funding belongs only to that symbol',()=>{
+ const active=opened();
+ let s=E.step(active,{now:t+30,quote:quote(t+30,104,105),manualClose:true});
+ const originalBTC=s.trades[0].netPnl;
+ s=E.switchAsset(s,'UM:ETHUSDT',t+31);
+ s=E.step(s,{now:t+40,quote:quote(t+40,200,201),decision:decision(t+40),fundingComplete:true});
+ const ethFundingCursor=s.lastFundingTime,ethQty=s.position.quantity;
+ // The same settlement time for an unrelated symbol must not suppress BTC.
+ s=E.step(s,{now:t+41,quote:quote(t+41,200,201),funding:[{assetId:'UM:ETHUSDT',time:t+20,rate:.002,markPrice:200}],fundingComplete:true});
+ const before=s.balance;
+ const btcEvent={assetId:'UM:BTCUSDT',time:t+20,rate:.001,markPrice:102};
+ s=E.step(s,{now:t+42,quote:quote(t+42,200,201),funding:[btcEvent],fundingComplete:true});
+ const btcAmount=active.position.quantity*102*.001;
+ assert.ok(Math.abs(s.balance-(before-btcAmount))<1e-8);
+ assert.ok(Math.abs(s.trades[0].netPnl-(originalBTC-btcAmount))<1e-8);
+ assert.equal(s.position.funding,0);assert.equal(s.lastFundingTime,ethFundingCursor);
+ assert.ok(s.fundingApplied.includes('UM:BTCUSDT:'+(t+20)));
+ assert.ok(s.fundingApplied.includes('UM:ETHUSDT:'+(t+20)));
+ const ethEvent={assetId:'UM:ETHUSDT',time:t+41,rate:.002,markPrice:201};
+ s=E.step(s,{now:t+43,quote:quote(t+43,200,201),funding:[btcEvent,ethEvent],fundingComplete:true});
+ assert.ok(Math.abs(s.position.funding-ethQty*201*.002)<1e-8);
+ const balanced=s.balance;
+ s=E.step(s,{now:t+44,quote:quote(t+44,200,201),funding:[btcEvent,ethEvent],fundingComplete:true});
+ assert.equal(s.balance,balanced);assert.equal(s.lastFundingTime,t+41);
+});
+
+test('missing mark for an old symbol is deferred instead of using the current symbol price',()=>{
+ const active=opened();
+ let s=E.step(active,{now:t+30,quote:quote(t+30,104,105),manualClose:true});
+ s=E.switchAsset(s,'UM:ETHUSDT',t+31);
+ const before=s.balance;
+ const event={assetId:'UM:BTCUSDT',time:t+20,rate:.001};
+ s=E.step(s,{now:t+32,quote:quote(t+32,2000,2001),funding:[event],fundingComplete:true});
+ assert.equal(s.balance,before);assert.ok(!s.fundingApplied.includes('UM:BTCUSDT:'+(t+20)));
+ s=E.step(s,{now:t+33,quote:quote(t+33,2000,2001),funding:[{...event,markPrice:102}],fundingComplete:true});
+ assert.ok(Math.abs(s.balance-(before-active.position.quantity*102*.001))<1e-8);
+});
+
+test('version 1 single-symbol accounts migrate record attribution and funding cursors once',()=>{
+ let legacy=E.step(opened(),{now:t+30,quote:quote(t+30),manualClose:true});
+ delete legacy.lastFundingByAsset;delete legacy.decisionTimes;delete legacy.lastExitTime;
+ legacy.fundingApplied=[t+15];legacy.lastFundingTime=t+15;
+ for(const row of [...legacy.orders,...legacy.trades])delete row.assetId;
+ const restored=E.restore(legacy);
+ assert.deepEqual(restored.fundingApplied,['UM:BTCUSDT:'+(t+15)]);
+ assert.equal(restored.lastFundingByAsset['UM:BTCUSDT'],t+15);
+ assert.equal(restored.lastExitTime,t+30);
+ assert.ok(restored.orders.every(o=>o.assetId==='UM:BTCUSDT'));
+ assert.ok(restored.trades.every(o=>o.assetId==='UM:BTCUSDT'));
+ const switched=E.switchAsset(restored,'UM:SOLUSDT',t+31);
+ assert.ok(switched.orders.every(o=>o.assetId==='UM:BTCUSDT'));
+ assert.deepEqual(E.restore(switched),switched);
+});
