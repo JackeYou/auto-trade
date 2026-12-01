@@ -527,6 +527,7 @@
     }
   }
 
+  window.TrendHistory = researchBars;
   $('btOpen').onclick = () => openBacktest();
   $('btTemplate').onchange = () => loadStrategy($('btTemplate').value);
   $('btAsset').onchange = () => { backtestPeriods($('btPeriod').value);invalidateBacktest(); };
