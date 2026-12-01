@@ -3,10 +3,11 @@
   let chart = null;
   const contextCache = new Map();
   const liveFundingCache = new Map();
+  const registeredAssets = new Map();
   const coinIds = {BTC:'bitcoin',ETH:'ethereum',SOL:'solana',BNB:'binancecoin',XRP:'ripple',ADA:'cardano',DOGE:'dogecoin',AVAX:'avalanche-2',LINK:'chainlink',DOT:'polkadot',LTC:'litecoin',SUI:'sui',TRX:'tron',TON:'the-open-network'};
   const direction = {long:'持多',short:'持空',flat:'空仓'};
   const actions = {openLong:['开多','#00865e'],closeLong:['平多','#dc7200'],openShort:['开空','#e42d57'],closeShort:['平空','#7550de']};
-  const eligible = a => a.market === 'crypto' && ((!a.kind && a.id.endsWith('USDT')) || (a.kind === 'um' && !a.expiry && a.quote === 'USDT'));
+  const eligible = a => a.market === 'crypto' && ((!a.kind && a.id.endsWith('USDT')) || (a.kind === 'um' && !a.expiry && ['USDT','USDC'].includes(a.quote)));
   const baseOf = a => a.base || (a.symbol || a.id).replace(/USDT$/,'');
 
   async function request(url, signal) {
@@ -76,8 +77,15 @@
     $('empty').hidden=true;
   }
   window.TrendBridge = {
+    registerAsset:a=>{if(eligible(a))registeredAssets.set(a.id,a);},
+    fundingSince:async(a,from,signal)=>{
+      if(a.kind!=='um')return [];
+      const rows=await request(binanceUrl(a,'fundingRate',{startTime:Math.floor(from*1000),endTime:Date.now(),limit:1000}),signal);
+      if(!Array.isArray(rows)||rows.length>=1000)throw Error('近期资金费响应不完整');
+      return rows.filter(r=>r.symbol===a.symbol).map(r=>({assetId:a.id,time:Number(r.fundingTime)/1000,rate:Number(r.fundingRate),...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})}));
+    },
     live:async(a,tf,signal,{sinceFunding}={})=>{
-      if(!eligible(a))throw Error('模拟盘仅支持 USDT 现货或 U 本位永续。');
+      if(!eligible(a))throw Error('模拟盘支持 USDT 现货或 USDT / USDC U 本位永续。');
       const [book,rows,server]=await Promise.all([
         request(binanceUrl(a,'ticker/bookTicker'),signal),
         request(binanceUrl(a,'klines',{interval:tf,limit:3}),signal),
@@ -112,11 +120,11 @@
       signal?.throwIfAborted();
       return {quote:{bid,ask,mark:(bid+ask)/2,time:Number(book.time)>0?Number(book.time)/1000:now},bar,closed,funding,fundingComplete,asOf:now};
     },
-    assets:()=>[...new Map([...directories.um.items.values(),...watch,...catalog].filter(eligible).map(a=>[a.id,a])).values()],
+    assets:()=>[...new Map([...directories.um.items.values(),...watch,...catalog,...registeredAssets.values()].filter(eligible).map(a=>[a.id,a])).values()],
     selected:()=>eligible(active)?active:directories.um.items.get('UM:BTCUSDT'),
     period:()=>activePeriod,
     history:async(a,tf,count,asOf,signal)=>{
-      if(!eligible(a))throw Error('趋势回测支持 USDT 现货与 U 本位 USDT 永续。');
+      if(!eligible(a))throw Error('趋势回测支持 USDT 现货与 U 本位 USDT / USDC 永续。');
       const bars=await window.TrendHistory(a,tf,count,asOf,signal);
       if(bars.length<60)throw Error('至少需要 60 根完整行情才能初始化趋势指标。');
       for(let i=1;i<bars.length;i++)if(bars[i].time-bars[i-1].time>periods[tf]*1.5)throw Error('行情中存在缺失 K 线，请换周期或重新获取。');

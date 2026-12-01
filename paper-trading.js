@@ -12,24 +12,26 @@
   const supported=!!navigator.locks?.request;
   let envelope=null,research=null,researchKey='',lastMetrics=null,liveView=null,busy=false,timer=null,controller=null;
   let hardFailure=false,ownWrite=false,refreshPromise=null,refreshController=null,refreshVersion=0,nextResearchAt=0;
+  let marketSnapshot=null,rotationBusy=false,fundingBusy=false,nextFundingAt=0;
   const host=node('section','paper-panel');host.id='paperPanel';
   host.innerHTML=`
     <div class="pp-heading"><div><p class="pp-eyebrow">FORWARD PAPER TRADING</p><h3>实时模拟盘</h3><p>按实时买卖报价模拟成交，独立保存账户与订单</p></div><span id="ppMode" class="pp-badge">尚未启动</span></div>
     <p class="pp-runtime">页面开启时约每 5 秒检查报价与保护止损，新开仓信号在 K 线收盘后确认。关闭页面、断网或设备休眠期间不能持续成交；恢复后按当时价格处理，不补造过去的成交。</p>
+    <label class="pp-scope">模拟盘选标的范围<select id="ppScope"><option value="market">全市场永续候选 · 空仓择优</option><option value="single">仅当前单一标的</option></select></label><p class="pp-note" id="ppUniverseNote">全市场扫描，单一持仓轮换；按净期望排序，仅在该合约基本面与事件评估通过后开仓。U 本位 USDT / USDC 按美元等值模拟，不计稳定币汇兑变化；币本位仅做信号研究。</p>
     <div class="pp-controls"><button type="button" class="tr-primary" id="ppStart">启动模拟盘</button><button type="button" id="ppPause" hidden>暂停开仓</button><button type="button" id="ppResume" hidden>继续运行</button><button type="button" id="ppClose" hidden>模拟平仓</button><button type="button" id="ppReset" hidden>重置账户</button></div>
     <p id="ppMessage" class="pp-message" role="status" aria-live="polite">启动后从空仓开始，等待下一次新收盘信号；历史回测仓位不会转入模拟账户。</p>
     <div id="ppAccount" hidden>
       <div class="pp-account-head"><strong id="ppInstrument"></strong><span id="ppUpdated"></span></div>
       <div class="pp-result"><div><span>是否交易 / 方向</span><strong id="ppDecision">等待收盘</strong><p id="ppDecisionReason"></p></div><div><span>当前开单状况</span><strong id="ppOrderState">无持仓</strong><p id="ppLastAction"></p></div></div>
       <div id="ppBalances" class="pp-metrics"></div>
-      <div class="pp-assessment"><label>本模拟账户的基本面判断<select id="ppFundamental"><option value="unknown">尚未评估</option><option value="neutral">中性 / 无冲突</option><option value="bull">偏多</option><option value="bear">偏空</option></select></label><label>本模拟账户的事件风险<select id="ppEvent"><option value="unknown">尚未评估</option><option value="normal">已评估 / 无已知重大风险</option><option value="pause">重大事件 / 暂停新开仓</option></select></label><p id="ppAssessmentTime"></p></div>
+      <div class="pp-assessment"><label>当前合约的基本面判断<select id="ppFundamental"><option value="unknown">尚未评估</option><option value="neutral">中性 / 无冲突</option><option value="bull">偏多</option><option value="bear">偏空</option></select></label><label>当前合约的事件风险<select id="ppEvent"><option value="unknown">尚未评估</option><option value="normal">已评估 / 无已知重大风险</option><option value="pause">重大事件 / 暂停新开仓</option></select></label><p id="ppAssessmentTime"></p></div>
       <div class="pp-formula-head"><h4>交易公式实时数值</h4><select id="ppFormulaMode" aria-label="交易公式观察方式"><option value="preview">未收盘实时预览</option><option value="closed">已收盘执行依据</option></select><span id="ppFormulaTime"></span></div>
       <p class="pp-note">历史样本集与正式信号每根收盘更新；盘中预览按最新价量重新匹配样本，不提前开单。规则通过数用于解释条件，不是获利概率；胜率仍来自同规则已结束的历史样本。</p>
       <div id="ppFormula" class="pp-formulas"></div>
       <div id="ppSignalValues" class="pp-signal-values"></div>
-      <details class="pp-config"><summary>当前模拟账户的固定参数</summary><p id="ppConfig"></p><p>调整上方回测参数不会改写此账户。需要换标的或参数时，先模拟平仓，再重置并重新启动。</p></details>
+      <details class="pp-config"><summary>当前模拟账户的固定参数</summary><p id="ppConfig"></p><p>调整上方回测参数不会改写此账户。全市场模式在空仓时从候选轮换，累计余额与成交保留；更改策略参数需空仓后重置。</p></details>
       <div class="pp-orders-head"><h4>模拟成交记录</h4><span id="ppOrderCount"></span></div>
-      <div class="pp-table-scroll"><table><thead><tr><th>成交时间 UTC+8</th><th>动作</th><th>状态</th><th>成交价</th><th>数量</th><th>手续费</th><th>盈亏</th><th>触发原因</th></tr></thead><tbody id="ppOrders"></tbody></table></div>
+      <div class="pp-table-scroll"><table><thead><tr><th>成交时间 UTC+8</th><th>合约</th><th>动作</th><th>状态</th><th>成交价</th><th>数量</th><th>手续费</th><th>盈亏</th><th>触发原因</th></tr></thead><tbody id="ppOrders"></tbody></table></div>
       <p class="pp-note" id="ppQuality"></p>
     </div>`;
   const dialog=$('trendDialog');if(!dialog)return;
@@ -41,6 +43,12 @@
     if(value?.schema!==1||!value.config?.asset?.id||!['running','paused'].includes(value.mode))throw Error('保存的模拟账户格式不正确，已停止自动执行。');
     value.account=window.PaperEngine.restore(value.account);
     if(value.account.config.assetId!==value.config.asset.id||value.account.config.period!==value.config.tf)throw Error('模拟账户标的与配置不一致，已停止执行。');
+    value.scope=value.scope||'market';
+    if(value.activeAsset===undefined)value.activeAsset=true;
+    value.assessments=value.assessments||{};
+    if(value.assessment?.assetId)value.assessments[value.assessment.assetId]=value.assessment;
+    value.assetRegistry={...(value.assetRegistry||{}),[value.config.asset.id]:value.config.asset};
+    window.TrendBridge.registerAsset?.(value.config.asset);
     return value;
   }
   function write(value) {
@@ -92,16 +100,20 @@
     try {
       if(!supported)throw Error('当前浏览器缺少 Web Locks，无法可靠防止多标签重复模拟成交。');
       message('正在准备固定的策略参数与历史样本…');
-      const session=await window.TrendSession.ensure(undefined,controller.signal),config=configFrom(session),at=now();
+      const scope=$('ppScope').value;
+      if(scope==='market'&&!window.TrendMarket)throw Error('全市场扫描模块尚未就绪，请稍后再启动。');
+      const session=scope==='market'&&window.TrendMarket?null:await window.TrendSession.ensure(undefined,controller.signal);
+      const config=session?configFrom(session):window.TrendMarket.getConfig(),at=now();
       const result=await locked(current=>{
         if(current){envelope=current;render();throw Error('已有模拟账户，请继续运行现有账户，或空仓后重置。');}
         const account=window.PaperEngine.create({...config.options,assetId:config.asset.id,period:config.tf,requiresFunding:!!config.asset.kind},at);
-        const saved={schema:1,id:crypto.randomUUID(),config,account,mode:'running',assessment:{fundamental:'unknown',event:'unknown',asOf:at,assetId:config.asset.id},updatedAt:at,resumeCutoff:at,metrics:null};
+        const saved={schema:1,id:crypto.randomUUID(),scope,activeAsset:scope!=='market',assessments:{},assetRegistry:{[config.asset.id]:config.asset},config,account,mode:'running',assessment:{fundamental:'unknown',event:'unknown',asOf:at,assetId:config.asset.id},updatedAt:at,resumeCutoff:at,metrics:null};
         try{write(saved);}catch(error){hardFailure=true;throw error;}
         return saved;
       });
-      research=session;researchKey=keyFor(config);hardFailure=false;
-      if(result)message('模拟账户已启动。报价与止损持续检查；完成基本面和事件评估后，等待下一次新收盘信号。');
+      research=session;researchKey=session?keyFor(config):'';hardFailure=false;
+      if(scope==='market')window.TrendMarket?.startAuto(config);
+      if(result)message(scope==='market'?'全市场模拟账户已启动，正在寻找永续合约候选；选择候选并完成逐合约评估后择优开仓。':'模拟账户已启动。报价与止损持续检查；完成基本面和事件评估后，等待下一次新收盘信号。');
     }catch(error){failure(error);}finally{setBusy(false);controller=null;schedule(50);}
   }
   async function changeMode(mode) {
@@ -131,22 +143,102 @@
     const fundamental=$('ppFundamental').value,event=$('ppEvent').value;
     try{await locked(current=>{
       if(!current)return;
-      current.assessment={fundamental,event,asOf:now(),assetId:current.config.asset.id};write(current);
+      current.assessment={fundamental,event,asOf:now(),assetId:current.config.asset.id};current.assessments={...current.assessments,[current.config.asset.id]:current.assessment};write(current);
     });message('本模拟账户的评估已保存，新的开仓判断将使用这组条件。');schedule(50);}catch(error){hardFailure=true;failure(error);}
+  }
+  function compatible(session,config) {
+    return !!session&&session.asset.id===config.asset.id&&session.tf===config.tf&&session.count===config.count&&
+      ['fee','slip','atrMultiple','riskPerTrade','allowLong','allowShort','minSamples','capital'].every(k=>session.options[k]===config.options[k]);
+  }
+  function invalidateResearch(config) {
+    refreshVersion++;refreshController?.abort();refreshController=null;refreshPromise=null;nextResearchAt=0;
+    const cached=window.TrendScanner?.getSession(config.asset.id);
+    research=compatible(cached,config)?cached:null;researchKey=research?keyFor(config):'';
+    lastMetrics=null;liveView=null;
+  }
+  function assessmentAllows(current,row) {
+    const a=current.assessments?.[row.asset.id];
+    return a&&a.assetId===row.asset.id&&a.asOf<=now()&&now()-a.asOf<86400&&a.event==='normal'&&
+      (a.fundamental==='neutral'||a.fundamental===(row.side===1?'bull':'bear'));
+  }
+  function moveTo(current,row) {
+    if(current.account.position)throw Error('已有持仓，继续管理原合约；平仓后才能切换候选。');
+    const asset=row.asset;
+    window.TrendBridge.registerAsset?.(asset);
+    current.account=window.PaperEngine.switchAsset(current.account,asset.id,now());
+    current.id=crypto.randomUUID();current.config={...current.config,asset};current.scope='market';current.activeAsset=true;
+    current.assessment=current.assessments?.[asset.id]||{assetId:asset.id,asOf:now(),fundamental:'unknown',event:'unknown'};
+    current.assetRegistry={...current.assetRegistry,[asset.id]:asset};current.metrics=null;current.quote=null;
+    current.decisionReason='已选择 '+asset.symbol+'，等待新鲜报价与本合约开仓评估。';current.updatedAt=now();
+    invalidateResearch(current.config);write(current);
+  }
+  async function selectCandidate(row) {
+    if(!row?.executable||row.asset?.kind!=='um')throw Error('该合约仅作信号研究，当前模拟账本支持 USDT / USDC U 本位永续。');
+    if(busy||rotationBusy)throw Error('账户正在更新，请稍后选择候选。');
+    window.TrendBridge.registerAsset?.(row.asset);
+    const select=$('trAsset');
+    if(select){if(![...select.options].some(o=>o.value===row.asset.id)){const opt=node('option','',row.asset.symbol+' · U 本位永续');opt.value=row.asset.id;select.append(opt);}select.value=row.asset.id;select.dispatchEvent(new Event('change',{bubbles:true}));}
+    if(!envelope){$('ppScope').value='market';await start();}
+    await locked(current=>{
+      if(!current)throw Error('请先启动模拟账户。');
+      if(current.config.asset.id!==row.asset.id)moveTo(current,row);
+      else {current.scope='market';current.activeAsset=true;invalidateResearch(current.config);write(current);}
+    });
+    message('已选择 '+row.asset.symbol+'。基本面与事件评估只对这个合约生效；条件完整且收盘信号未过期时才模拟开仓。');
+    $('ppFundamental').focus();schedule(50);
+  }
+  async function rotateCandidate() {
+    if(rotationBusy||busy||hardFailure||!marketSnapshot||!supported)return;
+    rotationBusy=true;
+    try{await locked(current=>{
+      if(!current||current.scope!=='market'||current.mode!=='running'||current.account.position||marketSnapshot.tf!==current.config.tf)return;
+      const candidates=marketSnapshot.rows.filter(row=>{
+        const m=row.metrics?.[row.side===1?'long':'short'];
+        return row.status==='candidate'&&row.executable&&m?.known&&m.expectancy>0&&assessmentAllows(current,row)&&
+          row.signalTime>(current.resumeCutoff||current.account.startedAt)&&row.signalTime>(current.account.lastExitTime||0)&&
+          row.signalTime<=now()&&now()-row.signalTime<=current.account.config.executionWindowSeconds&&
+          compatible(window.TrendScanner?.getSession(row.asset.id),{...current.config,asset:row.asset});
+      }).sort((a,b)=>(b.metrics[b.side===1?'long':'short'].expectancy-a.metrics[a.side===1?'long':'short'].expectancy)||((b.volume24h||0)-(a.volume24h||0)));
+      const best=candidates[0];
+      if(best&&(!current.activeAsset||best.asset.id!==current.config.asset.id)){moveTo(current,best);message('全市场候选择优：'+best.asset.symbol+'，下一次报价更新将重新确认开仓条件。');schedule(50);}
+    },true);}catch(error){failure(error);}finally{rotationBusy=false;}
+  }
+  async function settlePastFunding() {
+    if(fundingBusy||now()<nextFundingAt||!window.TrendBridge.fundingSince)return;
+    let saved;try{saved=read();}catch{return;}
+    if(!saved)return;
+    const ids=[...new Set(saved.account.trades.filter(t=>t.exitTime>now()-86400&&t.assetId!==saved.config.asset.id).map(t=>t.assetId))];
+    if(!ids.length)return;
+    fundingBusy=true;nextFundingAt=now()+600;
+    try{
+      const events=[];
+      for(const id of ids){const asset=saved.assetRegistry?.[id];if(asset)events.push(...await window.TrendBridge.fundingSince(asset,now()-172800));}
+      await locked(current=>{
+        if(!current||current.account.startedAt!==saved.account.startedAt)return;
+        // Accounting only: no quote or decision, so this cannot create a fill.
+        current.account=window.PaperEngine.step(current.account,{now:now(),funding:events,allowEntries:false});
+        write(current);
+      });
+    }catch(error){message('旧合约的迟到资金费暂未补齐，将继续重试；已有仓位保护仍运行。',true);}finally{fundingBusy=false;}
   }
   async function tick(manualClose=false) {
     if(busy||hardFailure||!supported)return;
     let candidate;
     try{candidate=read();}catch(error){hardFailure=true;failure(error);return;}
     if(!candidate){envelope=null;render();return;}
+    if(candidate.scope==='market'&&!candidate.activeAsset){envelope=candidate;render();schedule();void rotateCandidate();return;}
     setBusy(true);controller=new AbortController();
     try {
       const live=await window.TrendBridge.live(candidate.config.asset,candidate.config.tf,controller.signal,{sinceFunding:candidate.account.lastFundingTime||candidate.account.startedAt});
+      const latest=read();
+      if(!latest||latest.id!==candidate.id||keyFor(latest.config)!==keyFor(candidate.config)){
+        envelope=latest;if(latest)invalidateResearch(latest.config);render();return;
+      }
       liveView=live;
       const changed=!!live.closed&&(!research||researchKey!==keyFor(candidate.config)||research.bars?.at(-1)?.time!==live.closed.time);
       if(!manualClose&&(!research||changed))refreshResearch(candidate.config);
       await locked(current=>{
-        if(!current||current.id!==candidate.id)return;
+        if(!current||current.id!==candidate.id||current.config.asset.id!==candidate.config.asset.id||keyFor(current.config)!==keyFor(candidate.config))return;
         if(!manualClose&&now()-(current.updatedAt||0)<3){envelope=current;lastMetrics=current.metrics||lastMetrics;render();return;}
         // This cutoff belongs to the account, so a second tab cannot consume
         // a valid signal merely because its own JavaScript just started.
@@ -170,7 +262,7 @@
         message(count>0?'已记录 '+count+' 笔模拟成交。':manualClose?'当前无持仓或报价暂不满足成交条件。':refreshPromise?'正在后台更新研究数据；实时保护仍在监测。':current.mode==='paused'?'新增仓位已暂停，已有仓位的保护和退出仍在监控。':next.reason||'账户已更新，等待下一次策略条件。');
         if(live.quote?.time&&at-live.quote.time>20)message('报价已过期，暂停模拟成交，等待新鲜报价。',true);
       },!manualClose);
-    }catch(error){failure(error);}finally{controller=null;setBusy(false);schedule();}
+    }catch(error){failure(error);}finally{controller=null;setBusy(false);schedule();if(!manualClose){void rotateCandidate();void settlePastFunding();}}
   }
   function schedule(delay=5000) {clearTimeout(timer);timer=setTimeout(()=>tick(false),delay);}
   function metric(title,value,detail='') {
@@ -178,27 +270,32 @@
   }
   function render() {
     $('ppAccount').hidden=!envelope;$('ppStart').hidden=!!envelope;
+    if(envelope)$('ppScope').value=envelope.scope||'market';
     for(const id of ['ppPause','ppResume','ppClose','ppReset'])$(id).hidden=!envelope;
     if(!envelope){$('ppMode').textContent='尚未启动';return;}
     const {account:a,config,mode}=envelope,p=a.position,quote=envelope.quote||liveView?.quote;
     $('ppPause').hidden=mode!=='running';$('ppResume').hidden=mode!=='paused';$('ppClose').disabled=busy||!p;$('ppReset').disabled=busy||!!p;
+    const waiting=envelope.scope==='market'&&!envelope.activeAsset;
     const stale=!quote||now()-quote.time>20;
-    $('ppMode').textContent=hardFailure?'保存异常 / 已停止':stale?'等待新鲜报价':mode==='paused'?'暂停开仓 · 保护继续':'模拟盘运行中';
+    $('ppMode').textContent=hardFailure?'保存异常 / 已停止':waiting?'全市场寻找候选':stale?'等待新鲜报价':mode==='paused'?'暂停开仓 · 保护继续':'模拟盘运行中';
     $('ppMode').classList.toggle('pp-live',!hardFailure&&!stale&&mode==='running');
-    $('ppInstrument').textContent=(config.asset.name||config.asset.id)+' · '+(config.asset.symbol||config.asset.id)+' · '+({'1h':'1 小时','4h':'4 小时','1d':'日线','1w':'周线'}[config.tf]||config.tf);
+    $('ppInstrument').textContent=(envelope.scope==='market'?'全市场轮换 · ':'单标的 · ')+(config.asset.name||config.asset.id)+' · '+(config.asset.symbol||config.asset.id)+' · '+({'1h':'1 小时','4h':'4 小时','1d':'日线','1w':'周线'}[config.tf]||config.tf);
+    if(waiting)$('ppInstrument').textContent='全市场永续 · 等待合格候选';
     $('ppUpdated').textContent='报价 '+time(quote?.time)+' · 账户 '+time(a.updatedAt);
     $('ppOrderState').textContent=p?'持有'+direction(p.side)+' · '+fmt(p.quantity,6):'无持仓 / 空仓';
     const recent=a.orders.at(-1);
     $('ppLastAction').textContent=recent?'最近 '+label[recent.action]+' · '+time(recent.time)+' · '+fmt(recent.price):'尚无模拟成交；不会导入历史回测订单。';
     const latestTime=envelope.metrics?.lastClosedTime;
-    const signalFresh=Number.isFinite(latestTime)&&latestTime>(envelope.resumeCutoff||a.startedAt)&&now()-latestTime<=120;
-    $('ppDecision').textContent=hardFailure?'暂停执行':stale?'不成交 · 报价过期':mode==='paused'?'不新增仓位':p?'管理'+direction(p.side)+'持仓':signalFresh?'按收盘条件判断':'等待下一次新收盘';
+    const signalFresh=Number.isFinite(latestTime)&&latestTime>(envelope.resumeCutoff||a.startedAt)&&now()-latestTime<=a.config.executionWindowSeconds;
+    $('ppDecision').textContent=hardFailure?'暂停执行':waiting?'全市场筛选中':stale?'不成交 · 报价过期':mode==='paused'?'不新增仓位':p?'管理'+direction(p.side)+'持仓':signalFresh?'按收盘条件判断':'等待下一次新收盘';
     $('ppDecisionReason').textContent=(p?a.reason+' ':'')+(envelope.decisionReason||a.reason||'等待行情与策略数据。');
     $('ppBalances').replaceChildren(metric('账户权益',fmt(a.equity),'初始 '+fmt(a.config.capital)),metric('账户余额',fmt(a.balance),'已实现 '+fmt(a.realized)),metric('浮动盈亏',fmt(a.unrealized),p?'入场价 '+fmt(p.entryPrice):'当前无持仓'),metric('保护止损线',p?fmt(p.stop):'—','按新鲜买卖报价检查'),metric('累计手续费',fmt(a.fees,4),'按每次成交名义金额计费'),metric('累计净资金费',fmt(a.funding,4),'正数支出 / 负数收入'));
     const assessment=envelope.assessment||{};
+    $('ppFundamental').disabled=waiting;$('ppEvent').disabled=waiting;
     if(document.activeElement!==$('ppFundamental'))$('ppFundamental').value=assessment.fundamental||'unknown';
     if(document.activeElement!==$('ppEvent'))$('ppEvent').value=assessment.event||'unknown';
-    $('ppAssessmentTime').textContent='评估更新 '+time(assessment.asOf)+' · 仅用于这个模拟账户；未评估会阻止新增仓位。';
+    $('ppAssessmentTime').textContent='评估更新 '+time(assessment.asOf)+' · 仅用于 '+config.asset.symbol+'，24 小时有效；其他合约需要独立评估。';
+    if(waiting)$('ppAssessmentTime').textContent='请先从全市场候选列表选择合约，再评估该合约。';
     $('ppConfig').textContent='初始资金 '+fmt(config.options.capital)+'；单笔风险 '+percent(config.options.riskPerTrade)+'；单边手续费 '+percent(config.options.fee)+'；单边额外滑点 '+percent(config.options.slip)+'；ATR '+fmt(config.options.atrMultiple,1)+' 倍；'+(config.options.allowLong&&config.options.allowShort?'多空双向':config.options.allowLong?'只做多':'只做空')+'。成交已使用买卖盘口，额外滑点代表盘口以外的执行偏差。';
     renderFormula();renderOrders();
     const quality=[];
@@ -232,18 +329,29 @@
     $('ppOrderCount').textContent=orders.length+' 笔成交 · 最近 30 笔';
     for(const order of orders.slice(-30).reverse()){
       const row=node('tr');
-      const cells=[time(order.time),label[order.action]||order.action,order.status==='filled'?'模拟已成交':order.status,fmt(order.price,order.price<1?6:2),fmt(order.quantity,6),fmt(order.fee,4),Number.isFinite(order.pnl)?fmt(order.pnl):'—',order.reason||'—'];
-      cells.forEach((text,i)=>row.append(node('td',i===1?'pp-action-'+order.action:'',String(text))));$('ppOrders').append(row);
+      const cells=[time(order.time),order.assetId||envelope.config.asset.id,label[order.action]||order.action,order.status==='filled'?'模拟已成交':order.status,fmt(order.price,order.price<1?6:2),fmt(order.quantity,6),fmt(order.fee,4),Number.isFinite(order.pnl)?fmt(order.pnl):'—',order.reason||'—'];
+      cells.forEach((text,i)=>row.append(node('td',i===2?'pp-action-'+order.action:'',String(text))));$('ppOrders').append(row);
     }
-    if(!orders.length){const row=node('tr'),cell=node('td','pp-no-orders','尚无模拟成交。已启动账户会在新收盘信号满足全部开仓条件时下模拟单。');cell.colSpan=8;row.append(cell);$('ppOrders').append(row);}
+    if(!orders.length){const row=node('tr'),cell=node('td','pp-no-orders','尚无模拟成交。已启动账户会在新收盘信号满足全部开仓条件时下模拟单。');cell.colSpan=9;row.append(cell);$('ppOrders').append(row);}
   }
   $('ppStart').onclick=start;$('ppPause').onclick=()=>changeMode('paused');$('ppResume').onclick=()=>changeMode('running');$('ppClose').onclick=()=>tick(true);$('ppReset').onclick=reset;
+  $('ppScope').onchange=async()=>{
+    const scope=$('ppScope').value;
+    try{await locked(current=>{if(current){current.scope=scope;if(scope==='single')current.activeAsset=true;write(current);}});
+      if(scope==='market'&&envelope)window.TrendMarket?.startAuto(envelope.config);
+      if(scope==='single')window.TrendMarket?.stopAuto();
+      message(scope==='market'?'全市场择优已启用：已有持仓继续保护，空仓时按独立评估通过的候选选择。':'仅跟踪当前合约，已有账户和持仓保留。');
+    }catch(error){failure(error);}
+    $('trAsset')?.dispatchEvent(new Event('change',{bubbles:true}));
+  };
+  window.addEventListener('trend-market-update',event=>{marketSnapshot=event.detail;void rotateCandidate();});
   $('ppFundamental').onchange=assess;$('ppEvent').onchange=assess;
   $('ppFormulaMode').onchange=()=>{if(envelope)renderFormula();};
-  window.addEventListener('storage',event=>{if(event.key===KEY&&!ownWrite){try{envelope=read();lastMetrics=envelope?.metrics||null;render();schedule(50);}catch(error){hardFailure=true;failure(error);}}});
+  window.addEventListener('storage',event=>{if(event.key===KEY&&!ownWrite){try{const previous=envelope;envelope=read();if(envelope&&(!previous||previous.id!==envelope.id||keyFor(previous.config)!==keyFor(envelope.config)))invalidateResearch(envelope.config);lastMetrics=envelope?.metrics||null;render();schedule(50);}catch(error){hardFailure=true;failure(error);}}});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();schedule(50);}});
   try{envelope=read();lastMetrics=envelope?.metrics||null;render();if(envelope)message('已恢复本浏览器的模拟账户。按当前报价管理已有持仓，新的开仓等待下一次新收盘信号。');}catch(error){hardFailure=true;failure(error);}
   if(!supported){message('当前环境不支持账户互斥锁，模拟盘暂不能启动；可继续使用历史回测。',true);$('ppStart').disabled=true;}
   schedule(100);
-  window.PaperTrading={getAccount:()=>envelope?JSON.parse(JSON.stringify(envelope)):null,refresh:()=>tick(false)};
+  setTimeout(()=>{if(envelope?.scope==='market')window.TrendMarket?.startAuto(envelope.config);},200);
+  window.PaperTrading={selectCandidate,getAccount:()=>envelope?JSON.parse(JSON.stringify(envelope)):null,refresh:()=>tick(false)};
 })();
