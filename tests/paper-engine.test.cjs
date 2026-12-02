@@ -3,8 +3,8 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const E=require('../paper-engine.js');
 const t=1700000000;
 const cfg={capital:10000,fee:.001,slip:.002,riskPerTrade:.01,atrMultiple:3,assetId:'UM:BTCUSDT',period:'1h'};
-const quote=(time,bid=100,ask=101)=>({time,bid,ask,mark:(bid+ask)/2});
-const decision=(time,side=1,more={})=>({time,side,exit:false,canOpen:true,atr:2,reason:'signal',...more});
+const quote=(time,bid=100,ask=101,assetId='UM:BTCUSDT')=>({time,bid,ask,mark:(bid+ask)/2,assetId,symbol:assetId.replace(/^UM:/,'').replace(/^[^:]+:/,'')});
+const decision=(time,side=1,more={})=>({time,assetId:more.assetId??'UM:BTCUSDT',period:'1h',side,exit:false,canOpen:true,atr:2,reason:'signal',...more});
 function opened(side=1,config={}) {
   return E.step(E.create({...cfg,...config},t),{now:t+10,quote:quote(t+10),decision:decision(t+10,side),fundingComplete:true});
 }
@@ -143,9 +143,9 @@ test('each asset has an independent decision cursor, without reopening before th
  assert.equal(s.lastDecisionTime,t+10);
  s=E.switchAsset(s,'UM:ETHUSDT',t+11);
  assert.equal(s.lastDecisionTime,t);
- s=E.step(s,{now:t+12,quote:quote(t+12,200,201),decision:decision(t+10),fundingComplete:true});
+ s=E.step(s,{now:t+12,quote:quote(t+12,200,201,'UM:ETHUSDT'),decision:decision(t+10,1,{assetId:'UM:ETHUSDT'}),fundingComplete:true});
  assert.equal(s.position.assetId,'UM:ETHUSDT');assert.equal(s.orders.length,1);
- s=E.step(s,{now:t+20,quote:quote(t+20,204,205),manualClose:true});
+ s=E.step(s,{now:t+20,quote:quote(t+20,204,205,'UM:ETHUSDT'),manualClose:true});
  assert.equal(s.lastExitTime,t+20);
  s=E.switchAsset(s,'UM:BTCUSDT',t+21,{allowCurrentSignal:true});
  assert.equal(s.lastDecisionTime,t+20);
@@ -162,13 +162,13 @@ test('funding keys include symbol and delayed funding belongs only to that symbo
  let s=E.step(active,{now:t+30,quote:quote(t+30,104,105),manualClose:true});
  const originalBTC=s.trades[0].netPnl;
  s=E.switchAsset(s,'UM:ETHUSDT',t+31);
- s=E.step(s,{now:t+40,quote:quote(t+40,200,201),decision:decision(t+40),fundingComplete:true});
+ s=E.step(s,{now:t+40,quote:quote(t+40,200,201,'UM:ETHUSDT'),decision:decision(t+40,1,{assetId:'UM:ETHUSDT'}),fundingComplete:true});
  const ethFundingCursor=s.lastFundingTime,ethQty=s.position.quantity;
  // The same settlement time for an unrelated symbol must not suppress BTC.
- s=E.step(s,{now:t+41,quote:quote(t+41,200,201),funding:[{assetId:'UM:ETHUSDT',time:t+20,rate:.002,markPrice:200}],fundingComplete:true});
+ s=E.step(s,{now:t+41,quote:quote(t+41,200,201,'UM:ETHUSDT'),funding:[{assetId:'UM:ETHUSDT',time:t+20,rate:.002,markPrice:200}],fundingComplete:true});
  const before=s.balance;
  const btcEvent={assetId:'UM:BTCUSDT',time:t+20,rate:.001,markPrice:102};
- s=E.step(s,{now:t+42,quote:quote(t+42,200,201),funding:[btcEvent],fundingComplete:true});
+ s=E.step(s,{now:t+42,quote:quote(t+42,200,201,'UM:ETHUSDT'),funding:[btcEvent],fundingComplete:true});
  const btcAmount=active.position.quantity*102*.001;
  assert.ok(Math.abs(s.balance-(before-btcAmount))<1e-8);
  assert.ok(Math.abs(s.trades[0].netPnl-(originalBTC-btcAmount))<1e-8);
@@ -176,10 +176,10 @@ test('funding keys include symbol and delayed funding belongs only to that symbo
  assert.ok(s.fundingApplied.includes('UM:BTCUSDT:'+(t+20)));
  assert.ok(s.fundingApplied.includes('UM:ETHUSDT:'+(t+20)));
  const ethEvent={assetId:'UM:ETHUSDT',time:t+41,rate:.002,markPrice:201};
- s=E.step(s,{now:t+43,quote:quote(t+43,200,201),funding:[btcEvent,ethEvent],fundingComplete:true});
+ s=E.step(s,{now:t+43,quote:quote(t+43,200,201,'UM:ETHUSDT'),funding:[btcEvent,ethEvent],fundingComplete:true});
  assert.ok(Math.abs(s.position.funding-ethQty*201*.002)<1e-8);
  const balanced=s.balance;
- s=E.step(s,{now:t+44,quote:quote(t+44,200,201),funding:[btcEvent,ethEvent],fundingComplete:true});
+ s=E.step(s,{now:t+44,quote:quote(t+44,200,201,'UM:ETHUSDT'),funding:[btcEvent,ethEvent],fundingComplete:true});
  assert.equal(s.balance,balanced);assert.equal(s.lastFundingTime,t+41);
 });
 
@@ -189,9 +189,9 @@ test('missing mark for an old symbol is deferred instead of using the current sy
  s=E.switchAsset(s,'UM:ETHUSDT',t+31);
  const before=s.balance;
  const event={assetId:'UM:BTCUSDT',time:t+20,rate:.001};
- s=E.step(s,{now:t+32,quote:quote(t+32,2000,2001),funding:[event],fundingComplete:true});
+ s=E.step(s,{now:t+32,quote:quote(t+32,2000,2001,'UM:ETHUSDT'),funding:[event],fundingComplete:true});
  assert.equal(s.balance,before);assert.ok(!s.fundingApplied.includes('UM:BTCUSDT:'+(t+20)));
- s=E.step(s,{now:t+33,quote:quote(t+33,2000,2001),funding:[{...event,markPrice:102}],fundingComplete:true});
+ s=E.step(s,{now:t+33,quote:quote(t+33,2000,2001,'UM:ETHUSDT'),funding:[{...event,markPrice:102}],fundingComplete:true});
  assert.ok(Math.abs(s.balance-(before-active.position.quantity*102*.001))<1e-8);
 });
 

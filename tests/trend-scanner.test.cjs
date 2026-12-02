@@ -49,18 +49,18 @@ test('discovers every trading perpetual across UM and CM, including future quote
   await h.api.discover();assert.equal(h.calls.length,2,'successful discovery is cached');
 });
 test('scans entire universe, only researches closed breakouts, and never treats inverse returns as linear',async()=>{
-  const h=harness(),updates=[],s=await h.api.scan(config,{onProgress:v=>updates.push(v)});
+  const h=harness({realEngine:true}),updates=[],s=await h.api.scan(config,{onProgress:v=>updates.push(v)});
   assert.equal(s.phase,'complete');assert.equal(s.complete,true);assert.equal(s.total,4);assert.equal(s.scanned,4);assert.equal(s.failed,0);
   const plain=s.rows.find(r=>r.asset.id==='UM:AAAUSDT'),linear=s.rows.find(r=>r.asset.id==='UM:BBBUSDC'),inverse=s.rows.find(r=>r.asset.kind==='cm'),other=s.rows.find(r=>r.asset.quote==='USD1');
   assert.equal(plain.status,'no_signal');assert.equal(plain.metrics.long.known,false);assert.equal(plain.metrics.long.expectancy,null);
-  assert.equal(linear.status,'candidate');assert.equal(linear.executable,true);assert.equal(linear.metrics.long.canOpen,false,'technical candidacy is not manual assessment approval');
-  assert.equal(linear.signalTime,BASE+200*BS);assert.ok(linear.metrics.long.expectancy>0);
+  assert.equal(linear.status,'insufficient','a price breakout without same-time PIT evidence and matching mature samples cannot be a candidate');assert.equal(linear.executable,true);assert.equal(linear.metrics.long.canOpen,false);
+  assert.equal(linear.signalTime,BASE+200*BS);assert.equal(linear.metrics.long.pNet,null);
   assert.equal(inverse.status,'research_only');assert.equal(inverse.executable,false);assert.equal(inverse.metrics.long.expectancy,null);assert.equal(h.api.getSession(inverse.asset.id),null);
   assert.equal(other.executable,false);assert.equal(other.status,'research_only');
-  assert.ok(updates.some(v=>v.phase==='researching'&&v.candidates>0),'candidate is surfaced before entire scan ends');
-  assert.equal(h.calls.filter(r=>r.resource==='fundingRate').length,1,'funding requested only for supported breakout candidate');
-  const session=h.api.getSession(linear.asset.id);assert.equal(session.tf,'1h');assert.equal(session.report,session.reference);assert.equal(session.options.requirePositiveExpectancy,true);
-  assert.ok(h.runs.every(r=>r.input.every(b=>b.closeTime<NOW&&b.close<10000)),'unfinished bar excluded from evidence');
+  assert.ok(updates.some(v=>v.phase==='researching'),'the scanner visibly enters the full research phase');
+  assert.equal(h.calls.filter(r=>r.resource==='fundingRate').length,1,'funding is fetched for the supported closed breakout research');
+  const session=h.api.getSession(linear.asset.id);assert.equal(session.tf,'1h');assert.ok(session.report);assert.equal(session.options.minProbability,.6);assert.equal(session.options.evidenceMode,'combined');
+  assert.ok(session.bars.every(b=>b.close<10000),'unfinished bar excluded from evidence');
 });
 test('failed symbols remain visible and cannot make full scan complete',async()=>{
   const h=harness({intercept:({resource,params})=>resource==='klines'&&params.get('symbol')==='AAAUSDT'?{ok:false,status:503}:null});
@@ -89,7 +89,7 @@ test('real engine leaves insufficient historical samples blocked',async()=>{
 test('paginates historical bars and funding, then reuses closed-history caches within the same candle',async()=>{
   const start=BASE-1600*BS;
   const all=Array.from({length:1800},(_,i)=>{const c=100+i;return [(start+i*BS)*1000,c-.1,c+.2,c-.2,c,100,(start+(i+1)*BS)*1000-1];});
-  const h=harness({um:[definition('BBBUSDC','USDC',{onboardDate:start*1000})],cm:[],intercept:({resource,params})=>{
+  const h=harness({um:[definition('BBBUSDC','USDC',{onboardDate:start*1000})],cm:[],realEngine:true,intercept:({resource,params})=>{
     if(resource==='klines'){
       const rows=all.filter(r=>r[0]<=Number(params.get('endTime'))).slice(-Number(params.get('limit')));
       return {ok:true,status:200,json:async()=>rows};
@@ -100,7 +100,7 @@ test('paginates historical bars and funding, then reuses closed-history caches w
       return {ok:true,status:200,json:async()=>rows.slice(0,1000)};
     }
   }});
-  const first=await h.api.scan({...config,count:1500});assert.equal(first.rows[0].status,'candidate');
+  const first=await h.api.scan({...config,count:1500});assert.equal(first.rows[0].status,'insufficient');assert.equal(first.rows[0].metrics.long.pNet,null);
   assert.equal(h.calls.filter(r=>r.resource==='klines'&&Number(r.params.get('limit'))>32).length,2);
   assert.equal(h.calls.filter(r=>r.resource==='fundingRate').length,2);
   assert.equal(h.api.getSession('UM:BBBUSDC').bars.length,1750);

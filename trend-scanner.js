@@ -10,7 +10,7 @@
   const engines=()=>root.TrendEngine||(typeof require==='function'?require('./trend-engine.js'):null);
   const clock=()=>Date.now()/1000;
   const sessions=new Map(),barCache=new Map(),historyCache=new Map(),fundingCache=new Map();
-  let universeCache=null,snapshot=null,active=null,nextRequestAt=0,nextFundingAt=0,blockedUntil=0;
+  let universeCache=null,snapshot=null,active=null,lastSessionConfig=null,nextRequestAt=0,nextFundingAt=0,blockedUntil=0;
   const finite=x=>Number.isFinite(x);
   function abortError(){const e=Error('扫描已取消');e.name='AbortError';return e;}
   function assertActive(signal){if(signal?.aborted)throw abortError();}
@@ -68,13 +68,13 @@
     if(result.complete)universeCache=result;
     return result;
   }
-  function barsOf(rows,asOf){
+  function barsOf(rows,asOf,barSeconds){
     if(!Array.isArray(rows))throw Error('K 线返回格式无效');
     const parsed=[];
     for(const row of rows){
       if(!Array.isArray(row)||row.length<7)throw Error('K 线缺少收盘时间');
       const b={time:Number(row[0])/1000,open:Number(row[1]),high:Number(row[2]),low:Number(row[3]),close:Number(row[4]),volume:Number(row[5]),closeTime:Number(row[6])/1000};
-      if(b.closeTime>=asOf)continue;
+      if(b.closeTime>=asOf||b.time+barSeconds>asOf)continue;
       if(!Object.values(b).every(finite)||b.time<=0||b.high<b.low||b.low<=0||b.open<b.low||b.open>b.high||b.close<b.low||b.close>b.high||b.volume<0)throw Error('K 线价格或时间无效');
       parsed.push(b);
     }
@@ -85,13 +85,13 @@
     for(let i=1;i<bars.length;i++)if(bars[i].time-bars[i-1].time!==seconds)throw Error('已收盘行情存在缺失 K 线');
     return bars;
   }
-  async function recent(asset,tf,asOf,signal){
-    const offset=tf==='1w'?345600:0,bucket=Math.floor((asOf-offset)/PERIODS[tf]);
-    const key=asset.id+'|'+tf+'|'+bucket,old=barCache.get(key);
+  async function recent(asset,tf,asOf,signal,lookback){
+    const offset=tf==='1w'?345600:0,bucket=Math.floor((asOf-offset)/PERIODS[tf]),limit=Math.max(32,lookback+2);
+    const key=asset.id+'|'+tf+'|'+bucket+'|'+limit,old=barCache.get(key);
     if(old)return old;
-    const rows=await request(asset.kind,'klines',{symbol:asset.symbol,interval:tf,limit:32,endTime:Math.floor(asOf*1000)-1},signal);
-    const bars=validateSequence(barsOf(rows,asOf),tf);
-    if(bars.length<21)throw Error('上市时间短，已收盘 K 线不足 21 根');
+    const rows=await request(asset.kind,'klines',{symbol:asset.symbol,interval:tf,limit,endTime:Math.floor(asOf*1000)-1},signal);
+    const bars=validateSequence(barsOf(rows,asOf,PERIODS[tf]),tf);
+    if(bars.length<lookback+1)throw Error('已收盘 K 线不足 '+(lookback+1)+' 根');
     if(asOf-(bars.at(-1).time+PERIODS[tf])>PERIODS[tf])throw Error('最新已收盘行情滞后');
     barCache.set(key,bars);if(barCache.size>2000)barCache.delete(barCache.keys().next().value);
     return bars;
@@ -104,7 +104,7 @@
     const previous=[...historyCache.entries()].filter(([k,v])=>k.startsWith(prefix)&&v.length).map(([,v])=>v).sort((a,b)=>b.at(-1).time-a.at(-1).time)[0];
     if(previous&&asOf>previous.at(-1).time&&asOf-previous.at(-1).time<Math.min(900*seconds,200*86400)){
       const update=await request(asset.kind,'klines',{symbol:asset.symbol,interval:tf,startTime:previous.at(-1).time*1000,endTime:Math.floor(asOf*1000)-1,limit:1000},signal);
-      const bars=validateSequence([...new Map([...previous,...barsOf(update,asOf)].map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time).slice(-count),tf);
+      const bars=validateSequence([...new Map([...previous,...barsOf(update,asOf,seconds)].map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time).slice(-count),tf);
       if(asOf-(bars.at(-1).time+seconds)>=seconds)throw Error('增量历史未覆盖最新收盘');
       historyCache.set(key,bars);if(historyCache.size>40)historyCache.delete(historyCache.keys().next().value);return bars;
     }
@@ -116,7 +116,7 @@
       const result=await request(asset.kind,'klines',params,signal);
       if(!Array.isArray(result))throw Error('历史 K 线返回格式无效');
       if(!result.length)break;
-      const batch=barsOf(result,asOf);rows.unshift(...batch);
+      const batch=barsOf(result,asOf,seconds);rows.unshift(...batch);
       const next=Number(result[0][0])-1;
       if(!finite(next)||next>=end)throw Error('历史 K 线分页没有向前推进');
       end=next;
@@ -150,14 +150,7 @@
     fundingCache.set(key,result);if(fundingCache.size>80)fundingCache.delete(fundingCache.keys().next().value);
     return result;
   }
-  function unknownMetric(trend=false,breakout=false,enabled=true){return {known:false,n:0,p:null,netP:null,G:null,L:null,c:null,expectancy:null,low:null,high:null,trend,breakout,enabled,passed:0,total:4,canOpen:false};}
-  function score(prob,trend,breakout,enabled,spread,complete){
-    const known=!!prob.known,c=known&&finite(spread)?prob.avgCost+spread:null;
-    const expectancy=known&&c!==null?prob.grossP*prob.avgGrossWin-(1-prob.grossP)*prob.avgGrossLoss-c:null;
-    const gates=[trend&&enabled,breakout,known&&expectancy>0,complete&&finite(spread)];
-    return {p:known?prob.grossP:null,netP:known?prob.p:null,G:known?prob.avgGrossWin:null,L:known?prob.avgGrossLoss:null,c,expectancy,
-      n:prob.n,known,low:prob.low,high:prob.high,trend,breakout,enabled,passed:gates.filter(Boolean).length,total:4,canOpen:false,method:prob.method};
-  }
+  function unknownMetric(trend=false,breakout=false,enabled=true){return {known:false,n:0,p:null,pNet:null,netP:null,grossP:null,G:null,L:null,c:null,expectancy:null,low:null,high:null,trend,breakout,enabled,canOpen:false};}
   function compareRows(a,b){
     const rank={candidate:0,blocked:1,insufficient:2,research_only:3,waiting:4,no_signal:5,error:6};
     const x=a.side===1?a.metrics?.long:a.metrics?.short,y=b.side===1?b.metrics?.long:b.metrics?.short;
@@ -166,7 +159,12 @@
   async function scan(config,{signal,onProgress}={}){
     if(!PERIODS[config?.tf]||!Number.isInteger(config.count)||config.count<100||config.count>5000)throw Error('扫描周期或历史范围无效');
     if(active)throw Error('已有全市场扫描进行中，请先停止后再启动。');
+    const api=engines(),settings=api.optionsFor({...config.options,assetId:null,period:config.tf,barSeconds:PERIODS[config.tf]});
+    const formula=api.formulaOptionsFor(settings),lookback=formula.breakout,warmup=api.warmupBars(settings);
+    const triggerLabel=type=>type==='roc'?'ROC('+lookback+') 方向':'收盘通道('+lookback+') 突破';
+    const evidenceSnapshots=root.TrendEvidence?.getSnapshots()??[];
     const controller=new AbortController();active=controller;
+    lastSessionConfig={tf:config.tf,count:config.count,options:settings};
     const cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
     const ownSignal=controller.signal;
     snapshot={asOf:clock(),tf:config.tf,total:0,scanned:0,failed:0,candidates:0,phase:'discovering',complete:false,cancelled:false,rows:[],universeFailures:[]};
@@ -195,17 +193,22 @@
       snapshot.asOf=Math.min(...Object.values(marketData).map(v=>v.asOf));snapshot.phase='screening';
       snapshot.rows=universe.assets.map(asset=>{
         const ticker=marketData[asset.kind].tickers.get(asset.symbol),volume=asset.kind==='um'?Number(ticker?.quoteVolume):Number(ticker?.volume)*asset.contractSize;
-        return {asset,status:'waiting',reason:'等待完整收盘突破筛选',side:0,metrics:null,volume24h:finite(volume)?volume:null,spread:null,signalTime:null,executable:asset.kind==='um'&&['USDT','USDC'].includes(asset.quote),researchReady:false};
+        return {asset,status:'waiting',reason:'等待 '+triggerLabel(formula.triggerType)+' 筛选',side:0,metrics:null,volume24h:finite(volume)?volume:null,spread:null,signalTime:null,executable:asset.kind==='um'&&['USDT','USDC'].includes(asset.quote),researchReady:false};
       }).sort((a,b)=>(b.volume24h||0)-(a.volume24h||0));
       publish();
       await workers(snapshot.rows,async row=>{
         let processed=false;
         try{
-          const bars=await recent(row.asset,config.tf,snapshot.asOf,ownSignal),b=bars.at(-1),past=bars.slice(-21,-1);
-          const up=b.close>Math.max(...past.map(v=>v.high)),down=b.close<Math.min(...past.map(v=>v.low));
-          row.side=up&&config.options.allowLong!==false?1:down&&config.options.allowShort!==false?-1:0;
-          row.signalTime=b.time+PERIODS[config.tf];row.metrics={long:unknownMetric(false,up,config.options.allowLong!==false),short:unknownMetric(false,down,config.options.allowShort!==false),lastClosedTime:row.signalTime,price:b.close};
-          processed=true;row.status=row.side?'waiting':'no_signal';row.reason=row.side?'收盘突破成立，等待完整历史研究':'最近完整收盘未突破此前 20 根区间，当前没有入场信号';
+          const bars=await recent(row.asset,config.tf,snapshot.asOf,ownSignal,lookback),b=bars.at(-1);
+          // Trigger-only prefilter is a superset: MA and eligibility are checked with full history below.
+          const trigger=api.triggerAt(bars,bars.length-1,settings),label=triggerLabel(trigger.type);
+          row.side=trigger.long&&settings.allowLong?1:trigger.short&&settings.allowShort?-1:0;
+          row.signalTime=b.time+PERIODS[config.tf];
+          row.metrics={long:unknownMetric(false,trigger.long,settings.allowLong),short:unknownMetric(false,trigger.short,settings.allowShort),
+            lastClosedTime:row.signalTime,price:b.close,formula:{...formula,fastValue:null,slowValue:null,close:b.close,
+              upper:trigger.upper,lower:trigger.lower,roc:trigger.value}};
+          processed=true;row.status=row.side?'waiting':trigger.known?'no_signal':'insufficient';
+          row.reason=row.side?label+'成立，等待完整历史研究':trigger.known?label+'未通过启用方向，当前没有入场信号':label+'所需的完整收盘数据不足';
         }catch(error){if(error.name==='AbortError')throw error;processed=true;failRow(row,error);}
         finally{if(processed)snapshot.scanned++;publish();}
       });
@@ -214,36 +217,42 @@
       snapshot.phase='researching';publish();
       await workers(snapshot.rows.filter(r=>r.status==='waiting'&&r.side),async row=>{
         try{
-          const bars=await history(row.asset,config.tf,row.executable?config.count+250:250,snapshot.asOf,ownSignal);
+          const bars=await history(row.asset,config.tf,row.executable?config.count+warmup:warmup,snapshot.asOf,ownSignal);
           if(bars.length<60)throw Error('完整历史不足 60 根，无法初始化趋势');
           const last=bars.at(-1),bs=PERIODS[config.tf];
           if(last.time+bs!==row.signalTime)throw Error('预筛与历史研究收盘时间不一致，请重扫');
           if(!row.executable){
-            const emaFast=engines().ema(bars.map(b=>b.close),20).at(-1),emaSlow=engines().ema(bars.map(b=>b.close),50).at(-1);
-            row.metrics.emaFast=emaFast;row.metrics.emaSlow=emaSlow;row.metrics.long.trend=emaFast>emaSlow;row.metrics.short.trend=emaFast<emaSlow;
-            const aligned=row.side===1?emaFast>emaSlow:emaFast<emaSlow;
-            row.status=aligned?'research_only':'no_signal';row.reason=!aligned?'收盘突破但均线趋势方向不一致':row.asset.kind==='cm'?'币本位永续价格信号研究；反向合约未按币本位核算，不输出线性净期望或自动开仓':'该结算币种暂不支持模拟账本，仅展示价格信号';row.researchReady=false;
+            const {fastValue,slowValue,trend,trigger}=api.technicalAt(bars,bars.length-1,settings);
+            row.metrics.formula={...formula,fastValue,slowValue,close:last.close,upper:trigger.upper,lower:trigger.lower,roc:trigger.value};
+            row.metrics.long.trend=trend.long;row.metrics.short.trend=trend.short;
+            row.metrics.long.breakout=trigger.long;row.metrics.short.breakout=trigger.short;
+            row.side=settings.allowLong&&trend.long&&trigger.long?1:settings.allowShort&&trend.short&&trigger.short?-1:0;
+            row.status=row.side?'research_only':!trend.known||!trigger.known?'insufficient':'no_signal';
+            row.reason=!trend.known||!trigger.known?'完整收盘历史不足，未形成所选均线或触发指标':!row.side?
+              '所选收盘触发与 '+formula.maType.toUpperCase()+' 均线趋势未同时通过':row.asset.kind==='cm'?
+              '币本位永续价格信号研究；反向合约不输出线性净期望或自动开仓':'该结算币种暂不支持模拟账本，仅展示价格信号';
+            row.researchReady=false;
           }else{
             let funding;
             try{funding=await fundingHistory(row.asset,bars,config.tf,snapshot.asOf,ownSignal);}catch(error){if(['AbortError','RateLimitError'].includes(error.name))throw error;funding={funding:[],fundingComplete:false,error:error.message};}
             const book=await request(row.asset.kind,'ticker/bookTicker',{symbol:row.asset.symbol},ownSignal);
             const bid=Number(book.bidPrice),ask=Number(book.askPrice);
-            if(book.symbol!==row.asset.symbol||!(bid>0)||!(ask>=bid))throw Error('买卖报价无效');
-            row.spread=(ask-bid)/((ask+bid)/2);
-            const options={...config.options,allowLong:config.options.allowLong!==false,allowShort:config.options.allowShort!==false,barSeconds:bs,asOf:snapshot.asOf,startIndex:Math.max(0,bars.length-config.count),funding:funding.funding,requirePositiveExpectancy:false};
-            // The ungated baseline supplies completed causal samples. Execution rechecks
-            // sample expectancy in TrendSession.decide, rather than fabricating a probability.
-            const report=engines().run(bars,options);report.bars=bars;
-            const ind=report.indicators,i=bars.length-1;
-            const long=score(report.probability.long,ind.fast[i]>ind.slow[i],last.close>ind.high[i],options.allowLong,row.spread,funding.fundingComplete);
-            const short=score(report.probability.short,ind.fast[i]<ind.slow[i],last.close<ind.low[i],options.allowShort,row.spread,funding.fundingComplete);
-            row.metrics={long,short,lastClosedTime:row.signalTime,price:(ask+bid)/2,emaFast:ind.fast[i],emaSlow:ind.slow[i],atr:ind.atr[i],volumeRatio:ind.volumeRatio[i]};
-            const chosen=row.side===1?long:short;
-            row.status=!chosen.trend?'no_signal':!chosen.known?'insufficient':!funding.fundingComplete||!(chosen.expectancy>0)?'blocked':'candidate';
-            row.reason=!chosen.trend?'收盘突破但均线趋势方向不一致':!chosen.known?'已结束历史样本不足，不输出开单概率':!funding.fundingComplete?'历史资金费不完整，不能据此开仓':!(chosen.expectancy>0)?'计入历史成本和当前价差后净期望不为正':'技术条件、历史样本及成本门槛通过；仍需逐标的基本面与事件评估';
-            const context={asOf:snapshot.asOf,source:'Binance',...funding,missing:['市值、供给与事件未自动评估'],notes:['全市场研究仅使用收盘量价及历史资金费，基本面与事件需逐标的评估']};
-            const session={asset:row.asset,tf:config.tf,bars,report,reference:report,options:{...options,requirePositiveExpectancy:true},context,count:config.count,asOf:snapshot.asOf};
-            sessions.set(row.asset.id,session);if(sessions.size>40)sessions.delete(sessions.keys().next().value);
+            if(book.symbol!==row.asset.symbol||!finite(bid)||!finite(ask)||!(bid>0)||!(ask>=bid))throw Error('买卖报价无效');
+            row.spread=(ask-bid)/(bid/2+ask/2);
+            const options={...settings,assetId:row.asset.id,asOf:snapshot.asOf,
+              startIndex:Math.max(0,bars.length-config.count),funding:funding.funding,costComplete:funding.fundingComplete,evidenceSnapshots};
+            const report=api.prepare(bars,options),ctx=api.contextFor(report),d=api.evaluate(ctx,null,report.options),{indicators:ind,index:i}=ctx;
+            const long=api.describeDirection(d,'long'),short=api.describeDirection(d,'short');
+            row.side=d.side;
+            row.metrics={long,short,lastClosedTime:d.time,price:bid/2+ask/2,formula:d.formula,
+              atr:d.atr,volumeRatio:ind.volumeRatio[i],minProbability:d.minProbability,evidenceMode:d.evidenceMode};
+            const chosen=d.side===1?long:short;
+            row.status=!d.side?'no_signal':d.canOpen?'candidate':!d.costComplete||!chosen.gates.event?'blocked':!chosen.known?'insufficient':'blocked';
+            row.reason=d.reason;row.decisionSnapshot=d.decisionSnapshot;
+            const context={asOf:snapshot.asOf,source:'Binance',...funding,missing:[],notes:['开仓资格与模拟盘共用收盘决策；观察到的价差不重估历史净胜率。']};
+            const session={asset:row.asset,tf:config.tf,bars:report.bars,report,options:report.options,context,count:config.count,asOf:snapshot.asOf,evidenceSnapshots};
+            const key=sessionKey(row.asset.id,{...config,options:report.options});
+            sessions.delete(key);sessions.set(key,session);if(sessions.size>40)sessions.delete(sessions.keys().next().value);
             row.researchReady=true;
           }
         }catch(error){if(error.name==='AbortError')throw error;failRow(row,error);}
@@ -261,5 +270,12 @@
     }
     return snapshot;
   }
-  return Object.freeze({discover,scan,getSnapshot:()=>snapshot,getSession:id=>sessions.get(id)||null,stop:()=>active?.abort()});
+  function sessionKey(id,config){
+    const key=engines().strategyKey({...config.options,assetId:id,period:config.tf,barSeconds:PERIODS[config.tf]});
+    return JSON.stringify([config.count,key]);
+  }
+  function getSession(id,config=lastSessionConfig){
+    return config?(sessions.get(sessionKey(id,config))??null):null;
+  }
+  return Object.freeze({discover,scan,getSnapshot:()=>snapshot,getSession,stop:()=>active?.abort()});
 });
