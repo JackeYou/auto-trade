@@ -9,13 +9,59 @@
   const actions = {openLong:['开多','#00865e'],closeLong:['平多','#dc7200'],openShort:['开空','#e42d57'],closeShort:['平空','#7550de']};
   const eligible = a => a.market === 'crypto' && ((!a.kind && a.id.endsWith('USDT')) || (a.kind === 'um' && !a.expiry && ['USDT','USDC'].includes(a.quote)));
   const baseOf = a => a.base || (a.symbol || a.id).replace(/USDT$/,'');
+  const EVIDENCE_KEY='candledesk-v1:trend-evidence',EVIDENCE_LOCK='auto-trade-trend-evidence-v1';
+  let evidenceRaw,evidenceCache;
+  const parseSnapshots=rows=>window.TrendEngine.parseEvidenceSnapshots({schema:1,snapshots:rows});
+  function evidenceStore(){
+    const raw=localStorage.getItem(EVIDENCE_KEY);
+    if(raw===evidenceRaw&&evidenceCache)return evidenceCache;
+    let data;
+    try{data=raw===null?{schema:1,imported:[],manual:[]}:JSON.parse(raw);}catch(_){throw Error('本地时点证据无法读取。');}
+    if(data?.schema!==1||!Array.isArray(data.imported)||!Array.isArray(data.manual))throw Error('本地时点证据格式不正确。');
+    const imported=parseSnapshots(data.imported),manual=parseSnapshots(data.manual),all=parseSnapshots([...imported,...manual]);
+    evidenceCache={imported,manual,all};evidenceRaw=raw;return evidenceCache;
+  }
+  function publishEvidence(rows){window.dispatchEvent(new CustomEvent('trend-evidence-change',{detail:rows}));}
+  function saveEvidence(imported,manual){
+    const all=parseSnapshots([...imported,...manual]),raw=JSON.stringify({schema:1,imported,manual});
+    if(raw===evidenceRaw)return evidenceCache.all;
+    localStorage.setItem(EVIDENCE_KEY,raw);
+    if(localStorage.getItem(EVIDENCE_KEY)!==raw)throw Error('未能确认时点证据已保存。');
+    evidenceRaw=raw;evidenceCache={imported,manual,all};publishEvidence(all);return all;
+  }
+  async function withEvidenceStore(callback){
+    const run=()=>callback(evidenceStore());
+    return typeof navigator!=='undefined'&&navigator.locks?.request?navigator.locks.request(EVIDENCE_LOCK,run):run();
+  }
+  window.TrendEvidence=Object.freeze({
+    getSnapshots:()=>evidenceStore().all,
+    getImportedCount:()=>evidenceStore().imported.length,
+    getManual:assetId=>evidenceStore().manual.findLast(row=>row.assetId===assetId)??null,
+    importSnapshots:async raw=>{
+      const snapshots=window.TrendEngine.parseEvidenceSnapshots(raw);
+      if(snapshots.some(row=>row.source.toLowerCase()==='manual'))throw Error('manual 来源留给本页面的实时人工评估，请为历史导入填写实际来源。');
+      return withEvidenceStore(current=>saveEvidence(parseSnapshots([...current.imported,...snapshots]),current.manual));
+    },
+    clearImported:()=>withEvidenceStore(current=>saveEvidence(parseSnapshots([]),current.manual)),
+    saveManual:({assetId,fundamental,event,sentiment})=>withEvidenceStore(current=>{
+      // Round upward so a save just after a candle boundary cannot appear at that earlier close.
+      const at=Math.ceil(Date.now()/1000);
+      const [row]=parseSnapshots([{id:'manual:'+assetId+':'+at,assetId,availableAt:at,expiresAt:at+86400,
+        fundamental,event,...(sentiment===undefined?{}:{sentiment}),source:'manual'}]);
+      saveEvidence(current.imported,parseSnapshots([...current.manual,row]));return row;
+    })
+  });
+  window.addEventListener('storage',event=>{
+    if(event.key!==EVIDENCE_KEY&&event.key!==null)return;
+    try{publishEvidence(evidenceStore().all);}catch(_){publishEvidence(null);}
+  });
 
   async function request(url, signal) {
     const timeout = new AbortController(), timer = setTimeout(() => timeout.abort(),12000);
     const abort = () => timeout.abort(signal?.reason);
     if(signal?.aborted) abort(); else signal?.addEventListener('abort',abort,{once:true});
     try {
-      const response = await fetch(url,{signal:timeout.signal});
+      const response = await fetch(url,{signal:timeout.signal,cache:'no-store'});
       if(!response.ok) throw Error('HTTP '+response.status);
       return await response.json();
     } finally { clearTimeout(timer);signal?.removeEventListener('abort',abort); }
@@ -39,7 +85,7 @@
       jobs.push(request(binanceUrl(a,'premiumIndex'),signal).then(row=>{out.fundingRate=Number(row.lastFundingRate);out.markPrice=Number(row.markPrice);out.derivativesAsOf=Number(row.time)/1000;}).catch(()=>out.missing.push('当前资金费率不可用')));
       jobs.push(request(binanceUrl(a,'openInterest'),signal).then(row=>{out.openInterest=Number(row.openInterest);}).catch(()=>out.missing.push('当前未平仓量不可用')));
     }
-    await Promise.all(jobs);signal?.throwIfAborted();
+    await Promise.all(jobs);signal?.throwIfAborted();out.asOf=Date.now()/1000;
     out.notes.push('基本面与衍生品快照只说明当前情况，不回填历史信号。','解锁日历、协议收入及新闻风险尚无可靠自动数据，请在事件风险中补充。');
     contextCache.set(a.id,out);
     return {...out,missing:[...out.missing],notes:[...out.notes]};
@@ -47,21 +93,26 @@
   async function fundingHistory(a,bars,tf,signal) {
     if(a.kind!=='um')return {funding:[],fundingComplete:true};
     if(!bars?.length)return {funding:[],fundingComplete:false};
-    let start=Math.floor(bars[0].time*1000);
-    const end=Math.min(Date.now(),Math.floor((bars.at(-1).time+(periods[tf]||86400))*1000)-1), rows=[];
+    const first=bars[0].time,last=bars.at(-1).time+(periods[tf]||86400),rows=[];
+    let start=Math.floor(first*1000),finished=false;
+    const end=Math.min(Date.now(),Math.floor(last*1000)-1);
     for(let page=0;page<32&&start<=end;page++) {
       const data=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:end,limit:1000}),signal);
       if(!Array.isArray(data))throw Error('资金费历史响应无效');
-      if(!data.length)break;
-      for(const row of data)if(row.symbol===a.symbol&&Number.isFinite(Number(row.fundingRate)))rows.push({time:Number(row.fundingTime)/1000,rate:Number(row.fundingRate),...(Number(row.markPrice)>0?{markPrice:Number(row.markPrice)}:{})});
+      for(const row of data){
+        const time=Number(row.fundingTime)/1000,rate=Number(row.fundingRate),markPrice=Number(row.markPrice);
+        if(row.symbol!==a.symbol||!Number.isFinite(time)||!Number.isFinite(rate))throw Error('历史资金费标的或数值无效');
+        if(time>=first&&time<last)rows.push({assetId:a.id,time,rate,...(markPrice>0?{markPrice}:{})});
+      }
+      if(data.length<1000){finished=true;break;}
       const next=Number(data.at(-1).fundingTime)+1;
-      if(next<=start)throw Error('资金费历史未向前推进');
-      start=next;if(data.length<1000)break;
+      if(!Number.isFinite(next)||next<=start)throw Error('资金费历史未向前推进');
+      start=next;if(start>end)finished=true;
     }
     const funding=[...new Map(rows.map(r=>[r.time,r])).values()].sort((l,r)=>l.time-r.time);
-    // The endpoint can omit early history; call this complete only with coverage at both edges.
-    const first=bars[0].time,last=bars.at(-1).time+(periods[tf]||86400);
-    const complete=funding.length>0 && funding[0].time<=first+86400 && funding.at(-1).time>=last-86400 && start<=end+1;
+    // Settlement intervals may vary; declare complete only when both edges and every gap are covered.
+    const complete=finished&&funding.length>0&&funding[0].time<=first+86400&&funding.at(-1).time>=last-86400&&
+      funding.every((f,i)=>i===0||f.time-funding[i-1].time<=86400);
     return {funding,fundingComplete:complete,fundingFrom:funding[0]?.time,fundingTo:funding.at(-1)?.time};
   }
   function clearChart(resume=true) {
@@ -86,13 +137,16 @@
     },
     live:async(a,tf,signal,{sinceFunding}={})=>{
       if(!eligible(a))throw Error('模拟盘支持 USDT 现货或 USDT / USDC U 本位永续。');
-      const [book,rows,server]=await Promise.all([
+      // Spot bookTicker may omit an exchange timestamp. Sample server time
+      // before requesting the book, so its lower bound cannot postdate a quote.
+      const server=await request(venues[a.kind??'spot'].rest+'/time',signal);
+      const now=Number(server.serverTime)/1000;
+      const [book,rows]=await Promise.all([
         request(binanceUrl(a,'ticker/bookTicker'),signal),
-        request(binanceUrl(a,'klines',{interval:tf,limit:3}),signal),
-        request(venues[a.kind??'spot'].rest+'/time',signal)
+        request(binanceUrl(a,'klines',{interval:tf,limit:3}),signal)
       ]);
-      const now=Number(server.serverTime)/1000,bid=Number(book.bidPrice),ask=Number(book.askPrice);
-      if(!Number.isFinite(now)||!(bid>0)||!(ask>=bid))throw Error('实时报价无效');
+      const bid=Number(book.bidPrice),ask=Number(book.askPrice),symbol=a.symbol??a.id;
+      if(!Number.isFinite(now)||!Number.isFinite(bid)||!Number.isFinite(ask)||!(bid>0)||!(ask>=bid)||book.symbol!==symbol)throw Error('实时报价无效或与合约不符');
       const bars=binanceBars(rows,Infinity),bar=bars.find(b=>b.time+periods[tf]>now)||null;
       const closed=bars.filter(b=>b.time+periods[tf]<=now).at(-1);
       let funding=[],fundingComplete=!a.kind;
@@ -108,7 +162,11 @@
             for(let page=0;page<32;page++){
               const list=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:Math.floor(now*1000),limit:1000}),signal);
               if(!Array.isArray(list))throw Error('资金费响应无效');
-              for(const r of list)funding.push({time:Number(r.fundingTime)/1000,rate:Number(r.fundingRate),...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})});
+              for(const r of list){
+                const time=Number(r.fundingTime)/1000,rate=Number(r.fundingRate);
+                if(r.symbol!==symbol||!Number.isFinite(time)||!Number.isFinite(rate))throw Error('实时资金费标的或数值无效');
+                funding.push({assetId:a.id,time,rate,...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})});
+              }
               if(list.length<1000){finished=true;break;}
               const next=Number(list.at(-1).fundingTime)+1;if(next<=start)break;start=next;
             }
@@ -118,7 +176,7 @@
         }catch(e){if(signal?.aborted)throw e;fundingComplete=false;}
       }
       signal?.throwIfAborted();
-      return {quote:{bid,ask,mark:(bid+ask)/2,time:Number(book.time)>0?Number(book.time)/1000:now},bar,closed,funding,fundingComplete,asOf:now};
+      return {quote:{symbol,assetId:a.id,bid,ask,mark:(bid+ask)/2,time:Number(book.time)>0?Number(book.time)/1000:now},bar,closed,funding,fundingComplete,asOf:now};
     },
     assets:()=>[...new Map([...directories.um.items.values(),...watch,...catalog,...registeredAssets.values()].filter(eligible).map(a=>[a.id,a])).values()],
     selected:()=>eligible(active)?active:directories.um.items.get('UM:BTCUSDT'),
@@ -136,7 +194,7 @@
       const result=snapshot.status==='fulfilled'?snapshot.value:{asOf:Date.now()/1000,source:'Binance / CoinGecko',missing:['当前上下文数据不可用'],notes:[]};
       if(funding.status==='fulfilled')Object.assign(result,funding.value);
       else {result.funding=[];result.fundingComplete=false;result.missing.push('历史资金费读取失败，回测未完整计入资金费');}
-      if(a.kind==='um'&&!result.fundingComplete)result.missing.push('历史资金费覆盖不完整，净收益和概率仅为已获得成本下的估计');
+      if(a.kind==='um'&&!result.fundingComplete)result.missing.push('历史资金费覆盖不完整：不输出净获利概率，也不新增仓位。');
       return result;
     },
     chartActive:()=>Boolean(chart),clearChart,paintChartStatus,
@@ -145,13 +203,18 @@
       choose(a,tf);historyCancel?.abort();epoch++;stopStream();stopStream=()=>{};streamPeriod=null;
       if(listingView){listingView.cancel.abort();clearTimeout(listingView.detailTimer);listingView.stopDetail?.();listingView=null;}
       const fillMap=new Map(),stopMap=new Map(report.stopSeries.map(row=>[row.time,row]));
-      report.fills.forEach(fill=>{if(!fillMap.has(fill.time))fillMap.set(fill.time,[]);fillMap.get(fill.time).push(fill);});
+      report.fills.forEach(fill=>{const key=fill.barTime??fill.time;if(!fillMap.has(key))fillMap.set(key,[]);fillMap.get(key).push(fill);});
       chart={asset:a,tf,report,bars:report.bars,fillMap,stopMap,indexMap:new Map(report.bars.map((b,i)=>[b.time,i]))};
       state.bars=report.bars;state.count=Math.min(150,report.bars.length);state.offset=0;state.rightSpace=2;state.cursor=null;axisScales.clear();
       const host=$('trendChartStatus');host.replaceChildren();host.hidden=false;
       host.style.cssText='padding:10px 16px;background:#eff7ff;border-block:1px solid #d8e6f5;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:14px;color:#18334d';
       const c=report.current;
       host.append(elm('strong','', '趋势模拟 · '+direction[c.position]),elm('span','','保护线 '+num(c.stop)),elm('span','',c.reason||'等待信号'));
+      const f=c.decision?.formula??report.options,ma=(f.maType??'ema').toUpperCase();
+      for(const [label,color] of [[ma+f.fast+' 快线','#f08200'],[ma+f.slow+' 慢线','#7b4aee']]){
+        const legend=elm('span','',label);legend.style.color=color;host.append(legend);
+      }
+      host.append(elm('span','',f.triggerType==='roc'?'ROC('+f.breakout+') 方向':'前 '+f.breakout+' 根高低价通道'));
       for(const [, [label,color]] of Object.entries(actions)){const labelNode=elm('span','',label);labelNode.style.color=color;host.append(labelNode);}
       const back=elm('button','','返回实时行情');back.onclick=()=>clearChart();host.append(back);
       const details=elm('button','','回到趋势报告');details.onclick=()=>$('trendOpen').click();host.append(details);
