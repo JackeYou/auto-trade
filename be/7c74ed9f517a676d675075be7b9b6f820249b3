@@ -1,0 +1,19 @@
+tests/trend-browser-smoke.test.cjs
+  s_6f7bdabcf0b9f7::t_8ed1ef3ea7a3f9 91-124,140,142-143,176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "be7c74ed9f517a676d675075be7b9b6f820249b3",
+  "prompts": {},
+  "sessions": {
+    "s_6f7bdabcf0b9f7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2402e-c645-7af2-8c70-863f6eabf890",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
