@@ -1,0 +1,51 @@
+tests/trend-engine.test.cjs
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 9
+tests/trend-live-browser.test.cjs
+  s_6f7bdabcf0b9f7::t_149d6a68776a34 1-109
+tests/trend-engine-integration.test.cjs
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 11,18
+tests/trend-formula-ui.test.cjs
+  s_6f7bdabcf0b9f7::t_923650967b9cfa 4,6-63
+tests/trend-system-ui.test.cjs
+  s_6f7bdabcf0b9f7::t_8f6972e0e797ff 62
+  s_6f7bdabcf0b9f7::t_923650967b9cfa 2-4,6-42,45-61,63
+tests/trend-formula-engine.test.cjs
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 17-21,24,209
+tests/trend-scanner.test.cjs
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 8,10,53,126-127,134,162-165
+  s_6f7bdabcf0b9f7::t_8f6972e0e797ff 92
+tests/trend-formula-browser.test.cjs
+  s_6f7bdabcf0b9f7::t_39c116853d45ca 2-8,10-19,21-106,108-125
+tests/trend-browser-smoke.test.cjs
+  s_6f7bdabcf0b9f7::t_833f3b172b4664 84-86,155,199-202,205
+  s_6f7bdabcf0b9f7::t_bc4b32105df3fc 2-10,12-78,80-82,88,91-94,96-102,104-109,112-123,125-129,131-148,150-154,156-198,203-204,206-225
+tests/trend-evaluation.test.cjs
+  s_6f7bdabcf0b9f7::t_8f6972e0e797ff 75-89
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 10-16,125,143
+tests/trend-live-bridge.test.cjs
+  s_6f7bdabcf0b9f7::t_d96cd213cfc267 183,188-189
+  s_6f7bdabcf0b9f7::t_39c9f9e3412895 1-18,20-34,36-78,80-180
+  s_6f7bdabcf0b9f7::t_019e632bafa1f4 19,35,79
+  s_6f7bdabcf0b9f7::t_833f3b172b4664 181-182,184-187,190-193
+tests/trend-agreement.test.cjs
+  s_6f7bdabcf0b9f7::t_c1ac81f4858d3d 25-28,32,51-52,54-55
+  s_6f7bdabcf0b9f7::t_ce53456885028d 222-277,279-315,317-324,326
+  s_6f7bdabcf0b9f7::t_019e632bafa1f4 316,325
+  s_6f7bdabcf0b9f7::t_2d8b1437d67aad 278
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b52e2cd7ddebb97073eca30d2c0f8c8d3835d9c0",
+  "prompts": {},
+  "sessions": {
+    "s_6f7bdabcf0b9f7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2402e-c645-7af2-8c70-863f6eabf890",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
