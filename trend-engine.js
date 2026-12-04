@@ -6,12 +6,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const strategyVersion='trend-pit-2',normalized=Symbol('normalized trend config'),configKey=Symbol('exact strategy key');
+  const strategyVersion='trend-pit-3',normalized=Symbol('normalized trend config'),configKey=Symbol('exact strategy key');
   const periods={'1h':3600,'4h':14400,'1d':86400,'1w':604800};
-  const formulaKeys=Object.freeze(['maType','fast','slow','triggerType','breakout']);
+  const formulaKeys=Object.freeze(['maType','fast','slow','triggerType','breakout','minAgreement']);
   const defaults=Object.freeze({capital:10000,riskPerTrade:.005,maxExposure:1,fee:.001,slip:.0005,
     maType:'ema',fast:20,slow:50,triggerType:'channel',breakout:20,atrPeriod:14,atrMultiple:3,exitConfirm:2,minSamples:12,
-    minProbability:.6,evidenceMode:'combined',startIndex:0,allowLong:true,allowShort:true});
+    minAgreement:0,minProbability:.6,evidenceMode:'combined',startIndex:0,allowLong:true,allowShort:true});
   const stableKeys=['assetId','period','barSeconds',...formulaKeys,'atrPeriod','atrMultiple','exitConfirm',
     'allowLong','allowShort','minSamples','minProbability','evidenceMode','capital','fee','slip','riskPerTrade','maxExposure'];
   const finite=x=>typeof x==='number'&&Number.isFinite(x);
@@ -33,6 +33,7 @@
       if(!Number.isInteger(formula[key])||formula[key]<2||formula[key]>200) throw Error(label+'周期须为 2–200 的整数。');
     }
     if(formula.fast>=formula.slow) throw Error('快线周期必须小于慢线周期。');
+    if(!finite(formula.minAgreement)||formula.minAgreement<0||formula.minAgreement>1) throw Error('最低一致度设底必须介于 0 和 1 之间。');
     return formula;
   }
 
@@ -60,6 +61,7 @@
     if (!finite(o.minProbability)||o.minProbability<0||o.minProbability>1) throw Error('最低净获利概率必须介于 0 和 1 之间。');
     if (!['combined','technical'].includes(o.evidenceMode)) throw Error('证据模式无效。');
     if (o.costComplete!==undefined&&typeof o.costComplete!=='boolean') throw Error('成本覆盖状态无效。');
+    if (o.fundingFetched!==undefined&&typeof o.fundingFetched!=='boolean') throw Error('资金费抓取状态 fundingFetched 必须是布尔值。');
     if (![o.allowLong,o.allowShort].every(x=>typeof x==='boolean')) throw Error('交易方向无效。');
     if (!Number.isInteger(o.startIndex)||o.startIndex<0) throw Error('startIndex 必须是非负整数。');
     if (o.asOf!==undefined&&!finite(o.asOf)) throw Error('截止时间无效。');
@@ -75,9 +77,15 @@
   function warmupBars(input={}) {
     const o=optionsFor(input);
     // Keep the established EMA seed history; never under-fetch a longer lookback.
-    return Math.max(250,o.slow-1,o.breakout,o.atrPeriod-1,o.fast+o.exitConfirm-2,20);
+    return Math.max(250,o.slow-1,o.breakout,o.atrPeriod-1,o.fast+o.exitConfirm-2,70);
   }
 
+  const agreementMetricRules={
+    obi:[v=>finite(v)&&v>=-1&&v<=1,'必须介于 -1 和 1 之间或为 null。'],
+    oiChange:[v=>finite(v)&&v>-1,'必须是大于 -1 的有限数或 null。'],
+    fgi:[v=>finite(v)&&v>=0&&v<=100,'必须介于 0 和 100 之间或为 null。'],
+    stablecoinNetFlow:[finite,'必须是有限数值或 null。'],btcDominanceChange:[finite,'必须是有限数值或 null。']
+  };
   function normalizeSnapshots(rows) {
     if (!Array.isArray(rows)) throw Error('时点证据 snapshots 必须是数组。');
     const byId=new Map(),byTime=new Map(),result=[];
@@ -100,6 +108,11 @@
           if (row.metrics[key]===undefined) continue;
           if (row.metrics[key]!==null&&(!finite(row.metrics[key])||row.metrics[key]<0)) fail(key+' 必须是非负数或 null。');
           metrics[key]=row.metrics[key];
+        }
+        for(const [key,[valid,message]] of Object.entries(agreementMetricRules)){
+          const value=row.metrics[key];if(value===undefined)continue;
+          if(value!==null&&!valid(value))fail(key+' '+message);
+          metrics[key]=value;
         }
         if (Object.keys(metrics).length) snapshot.metrics=Object.freeze(metrics);
       }
@@ -153,6 +166,9 @@
       if (!b||!['time','open','high','low','close','volume'].every(k=>finite(b[k]))||b.time<previous+o.barSeconds||
           b.low<=0||b.high<b.low||b.volume<0||b.open<b.low||b.open>b.high||b.close<b.low||b.close>b.high) {
         throw Error('K 线必须按时间递增且不重叠，并提供有效价格与成交量。');
+      }
+      if(b.takerBuyVolume!==undefined&&(!finite(b.takerBuyVolume)||b.takerBuyVolume<0||b.takerBuyVolume>b.volume)){
+        throw Error('K 线主动买量 takerBuyVolume 必须是 0 至成交量之间的有限数值，缺失时应省略。');
       }
       previous=b.time;
     }
@@ -217,6 +233,42 @@
     return {fastValue,slowValue,trend:readTrend(fastValue,slowValue),trigger:readTrigger(bars,index,o)};
   }
 
+  const returnWindow=10,regimeWindow=60,quantileRank=Math.ceil(.9*regimeWindow)-1;
+  // Population deviation of ten closed log returns. Work locally: neither a future
+  // return nor a drifting rolling variance can change a strict P90 comparison.
+  function realizedVolatility(barAt,i){
+    if(i<returnWindow)return null;
+    const returns=[];
+    for(let j=i-returnWindow+1;j<=i;j++)returns.push(Math.log(barAt(j).close/barAt(j-1).close));
+    const mu=mean(returns);
+    return valueOrNull(Math.sqrt(sum(returns.map(r=>(r-mu)**2))/returnWindow));
+  }
+  function volatilityThreshold(rvAt,i){
+    if(i<returnWindow+regimeWindow-1)return null;
+    const window=[];
+    for(let j=i-regimeWindow+1;j<=i;j++){
+      const v=rvAt(j);if(!finite(v))return null;window.push(v);
+    }
+    return window.sort((a,b)=>a-b)[quantileRank];
+  }
+  function rollingVolatilityThreshold(rv){
+    const out=Array(rv.length).fill(null),ordered=[];
+    for(let i=0;i<rv.length;i++){
+      const expired=rv[i-regimeWindow];
+      if(i>=regimeWindow&&finite(expired))ordered.splice(firstIndex(ordered,value=>value>=expired),1);
+      const current=rv[i];
+      // Append equal values after older ones, matching the stable numeric sort
+      // of the exact chronological window (including signed-zero ties).
+      if(finite(current))ordered.splice(firstIndex(ordered,value=>value>current),0,current);
+      if(i>=returnWindow+regimeWindow-1&&ordered.length===regimeWindow)out[i]=ordered[quantileRank];
+    }
+    return out;
+  }
+  function volatilityState(current,p90){
+    const known=finite(current)&&finite(p90),high=known&&p90>0&&current>p90;
+    return Object.freeze({current,p90,high,factor:high?.7:1,known});
+  }
+
   function indicators(bars,o) {
     const close=bars.map(b=>b.close),fast=average(close,o.fast,o.maType),slow=average(close,o.slow,o.maType);
     const atr=Array(bars.length).fill(null),high=Array(bars.length).fill(null),low=Array(bars.length).fill(null),roc=Array(bars.length).fill(null);
@@ -240,7 +292,78 @@
       if (i>=20) { volumeRatio[i]=volume>0?b.volume/(volume/20):null;volume-=bars[i-20].volume; }
       volume+=b.volume;
     }
-    return {fast,slow,atr,high,low,roc,volumeRatio};
+    const barAt=j=>bars[j],rv=bars.map((_,i)=>realizedVolatility(barAt,i));
+    const p90=rollingVolatilityThreshold(rv);
+    return {fast,slow,atr,high,low,roc,volumeRatio,rv,p90};
+  }
+
+  const dimension=(key,label,score,status,detail)=>Object.freeze({key,label,score,status,detail});
+  function priceVote(barAt,i,n,fast,slow){
+    const vote=(score,status,detail)=>dimension('trend','价格动量与趋势',score,status,detail);
+    if(i<n||!finite(fast)||!finite(slow))return vote(0,'missing','收盘均线或上涨占比窗口不足');
+    let ups=0;
+    for(let j=i-n+1;j<=i;j++)if(barAt(j).close>barAt(j-1).close)ups++;
+    const ratio=ups/n,close=barAt(i).close;
+    const score=close>fast&&close>slow&&ratio>.6?1:close<fast&&close<slow&&ratio<.4?-1:0;
+    return vote(score,'known','收盘 '+close+'，快/慢线 '+fast+' / '+slow+'，上涨 '+ups+'/'+n);
+  }
+  function flowVote(barAt,i,n){
+    const vote=(score,status,detail)=>dimension('cvd','主动订单流 CVD',score,status,detail);
+    if(i<n)return vote(0,'missing','主动量窗口尚未就绪');
+    // Local cumulative differences: the arbitrary CVD baseline cancels in
+    // centered OLS and in comparisons with prior extrema (including c[0]=0).
+    let c=0,priorMin=0,priorMax=0,slopeNum=0;
+    for(let m=1;m<=n;m++){
+      const b=barAt(i-n+m),buy=b.takerBuyVolume;
+      if(!finite(buy)||buy<0||buy>b.volume)return vote(0,'missing','窗口缺少有效主动买量；不以 OHLCV 代理');
+      priorMin=Math.min(priorMin,c);priorMax=Math.max(priorMax,c);
+      c+=2*buy-b.volume;slopeNum+=(m-(n+1)/2)*c;
+    }
+    if(![c,slopeNum].every(finite))return vote(0,'missing','主动量计算超出有限范围');
+    return vote(slopeNum>0&&c>priorMax?1:slopeNum<0&&c<priorMin?-1:0,'known',
+      '局部 CVD '+c+'，前低/高 '+priorMin+' / '+priorMax+'，OLS 斜率分子 '+slopeNum);
+  }
+  function leverageVote(barAt,i,oi,funding){
+    const vote=(score,status,detail)=>dimension('leverage','杠杆与仓位结构',score,status,detail);
+    if(!funding)return vote(0,'missing','近 24 小时缺少已结算费率');
+    const rate=funding.rate,extreme=.0005,mild=.00001,info='结算费率 '+rate+' @ '+funding.time;
+    if(!finite(oi))return vote(rate>=extreme?-1:rate<=-extreme?1:0,'partial',info+'；缺少 OI 变化，仅判断极端拥挤');
+    const bearish=(oi>0&&rate>=extreme)||(oi<0&&i>0&&barAt(i).close<barAt(i-1).close);
+    const bullish=(oi>0&&rate>=mild&&rate<extreme)||(oi<0&&rate<=-extreme);
+    return vote(bearish?-1:bullish?1:0,'known',info+'，OI 变化 '+oi);
+  }
+  function readAgreement(context,o,barAt,i,fast,slow,snapshot,volatility,rows=fundingFor(o,context.funding??o.funding)){
+    const {obi,oiChange,fgi,stablecoinNetFlow:flow,btcDominanceChange:dom}=snapshot?.metrics??{};
+    const at=context.decisionAt;
+    // The settlement clock is not the signal clock. Exclude the boundary print
+    // and look past unpublished rows without losing an earlier observable rate.
+    let funding=null;
+    for(let j=firstIndex(rows,f=>f.time>=at)-1;j>=0&&at-rows[j].time<=86400;j--){
+      if(rows[j].availableAt<=at){funding=rows[j];break;}
+    }
+    const dimensions=Object.freeze([
+      priceVote(barAt,i,o.breakout,fast,slow),flowVote(barAt,i,o.breakout),
+      finite(obi)?dimension('obi','盘口挂单不平衡 OBI',obi>.3?1:obi<-.3?-1:0,'known','时点 OBI '+obi):
+        dimension('obi','盘口挂单不平衡 OBI',0,'missing','缺有效时点 OBI'),
+      leverageVote(barAt,i,oiChange,funding),
+      finite(fgi)?dimension('fgi','情绪极端逆向 FGI',fgi<=25?1:fgi>=75?-1:0,'known','时点 FGI '+fgi):
+        dimension('fgi','情绪极端逆向 FGI',0,'missing','缺有效时点 FGI'),
+      finite(flow)&&finite(dom)?dimension('macro','跨市场流动性',flow>0&&dom<=0?1:flow<0&&dom>.5?-1:0,'known',
+        '稳定币净流入 '+flow+'，BTC 主导率变化 '+dom+' 个百分点'):
+        dimension('macro','跨市场流动性',0,'missing','缺有效时点稳定币净流入或 BTC 主导率变化')
+    ]);
+    let bullCount=0,bearCount=0,knownDimensions=0;
+    for(const d of dimensions){if(d.status!=='missing')knownDimensions++;if(d.score===1)bullCount++;if(d.score===-1)bearCount++;}
+    const sumScore=bullCount-bearCount,raw=sumScore/6,adjusted=raw*volatility.factor;
+    const conflict=Math.abs(raw)<.3&&bullCount>=2&&bearCount>=2;
+    const bull=conflict?0:Math.max(0,adjusted),bear=conflict?0:Math.max(0,-adjusted),flat=1-(bull+bear);
+    return Object.freeze({totalDimensions:6,knownDimensions,bullCount,bearCount,flatCount:6-bullCount-bearCount,
+      sumScore,raw,adjusted,bull,bear,flat,conflict,state:conflict?'conflict':bull?'bull':bear?'bear':'flat',direction:bull?1:bear?-1:0,
+      minAgreement:o.minAgreement,volatility,dimensions,disclaimer:'信号一致度衡量六维指标方向共振，不等于上涨或获利概率。'});
+  }
+  function passesAgreement(a,side,minAgreement){
+    const strength=side===1?a?.bull:side===-1?a?.bear:null;
+    return a?.conflict===false&&finite(strength)&&strength>=0&&strength<=1&&(minAgreement===0||strength+1e-12>=minAgreement);
   }
 
   function preview(context,bar,inputOptions={}) {
@@ -251,7 +374,15 @@
     const i=index+1,valueAt=j=>j===i?bar.close:bars[j].close;
     const next=(period,prior)=>o.maType==='ema'&&finite(prior)?emaNext(prior,bar.close,2/(period+1)):smaAt(valueAt,i,period);
     const fastValue=next(o.fast,ind.fast[index]),slowValue=next(o.slow,ind.slow[index]),trigger=readTrigger(bars,i,o,null,bar);
+    // The hypothetical bar replaces, never reads, index i of a longer report.
+    // External inputs are locked to the last actual close, not a future close.
+    const barAt=j=>j===i?bar:bars[j],rv=realizedVolatility(barAt,i);
+    const rvAt=j=>j===i?rv:ind.rv?ind.rv[j]:realizedVolatility(barAt,j);
+    const locked={...context,decisionAt:last.time+o.barSeconds};
+    const {snapshot}=evidenceAt(locked.evidenceIndex??indexEvidence(locked.evidenceSnapshots??o.evidenceSnapshots),o.assetId,locked.decisionAt);
+    const agreement=readAgreement(locked,o,barAt,i,fastValue,slowValue,snapshot,volatilityState(rv,volatilityThreshold(rvAt,i)));
     return {time:bar.time,close:bar.close,volume:bar.volume,maType:o.maType,fast:o.fast,slow:o.slow,triggerType:o.triggerType,breakout:o.breakout,
+      minAgreement:o.minAgreement,agreement,
       fastValue,slowValue,upper:trigger.upper,lower:trigger.lower,roc:trigger.value,
       atr:finite(ind.atr[index])?valueOrNull(atrNext(ind.atr[index],rangeFor(bar,last),o.atrPeriod)):null};
   }
@@ -284,14 +415,37 @@
   }
   const emptyTotals=Object.freeze({n:0,wins:0,grossWins:0,gross:0,cost:0,netWin:0,netLoss:0,grossWin:0,grossLoss:0});
 
-  function indexSamples(trades,mode) {
-    const map=new Map();
+  // Closed-trade ledger rows show corrections known by the report cutoff.
+  // Reconstruct their earlier visible value without subtracting a future fee
+  // from the final value: same operation order as a replay with that fee absent.
+  function accumulateAt(totals,t,time){
+    if(!t.fundingItems?.some(f=>f.availableAt>time))return accumulate(totals,t);
+    if(finite(t.baseCosts)&&positive(t.entryNotional)&&finite(t.grossPnl)){
+      let funding=0;for(const f of t.fundingItems)if(f.availableAt<=time)funding+=f.amount;
+      const costs=t.baseCosts+funding;
+      return accumulate(totals,{...t,costReturn:costs/t.entryNotional,netReturn:(t.grossPnl-costs)/t.entryNotional});
+    }
+    // Standalone evaluate() may receive normalized-return samples only.
+    let cost=t.baseCostReturn;for(const f of t.fundingItems)if(f.availableAt<=time)cost+=f.costReturn;
+    return accumulate(totals,{...t,costReturn:cost,netReturn:t.grossReturn-cost});
+  }
+  function indexSamples(trades,mode,hasDelayed=false) {
+    const map=new Map(),revised=hasDelayed?new Set():null;
+    if(revised)for(const t of trades){
+      if(t.fundingItems.some(f=>f.availableAt>t.exitTime))revised.add(keyFor(t.assetId,t.period,t.side,t.features,t.evidenceBuckets,mode));
+    }
     for (const t of [...trades].sort((x,y)=>x.exitTime-y.exitTime)) {
       const key=keyFor(t.assetId,t.period,t.side,t.features,t.evidenceBuckets,mode);
       if (!key||!finite(t.exitTime)) continue;
       if (!map.has(key)) map.set(key,[]);
       const rows=map.get(key),totals={...(rows.at(-1)?.totals??emptyTotals)};
-      if (accumulate(totals,t)) rows.push({time:t.exitTime,totals});
+      if (!accumulate(totals,t))continue;
+      if(revised?.has(key)){
+        // Only groups with a post-exit revision need historical revaluation;
+        // the prefix table remains usable once the selected prefix is final.
+        const finalAt=t.fundingItems.reduce((last,f)=>Math.max(last,f.availableAt),rows.at(-1)?.finalAt??0);
+        rows.push({time:t.exitTime,totals,trade:t,finalAt});
+      }else rows.push({time:t.exitTime,totals});
     }
     return map;
   }
@@ -334,12 +488,16 @@
     const time=context.decisionAt;
     if (context.sampleIndex) {
       const group=context.sampleIndex.get(key)??[];
-      return group[firstIndex(group,row=>row.time>=time)-1]?.totals??emptyTotals;
+      const end=firstIndex(group,row=>row.time>=time),last=group[end-1];
+      if(!last||!last.trade||last.finalAt<=time)return last?.totals??emptyTotals;
+      const totals={...emptyTotals};
+      for(let j=0;j<end;j++)accumulateAt(totals,group[j].trade,time);
+      return totals;
     }
     const totals={...emptyTotals};
     for (const t of context.sampleTrades??[]) {
       if (finite(t.exitTime)&&t.exitTime<time&&keyFor(t.assetId??null,t.period??o.period,t.side,t.features,t.evidenceBuckets,o.evidenceMode)===key) {
-        accumulate(totals,t);
+        accumulateAt(totals,t,time);
       }
     }
     return totals;
@@ -369,10 +527,35 @@
     return {exit:beyond||confirms,exitReason,stop,extreme,trailAsOf:Math.max(previous,decisionAt)};
   }
 
-  function entryEvidence(context,o,features) {
+  function costsCoveredAt(context,o,funding){
+    const perpetual=o.assetId?.startsWith('UM:')===true;
+    if(!perpetual)return (context.costComplete??o.costComplete??true)===true;
+    if(o.fundingFetched===false||context.costComplete===false||o.costComplete===false)return false;
+    const delayed=delayedRows.get(funding)?.length>0,at=context.decisionAt,start=context.bars[0].time;
+    // Pre-existing explicit-cost fixtures have no transport metadata. Only
+    // this narrow compatibility path can substitute an assertion for history.
+    if(o.fundingFetched===undefined&&o.costComplete===true&&!delayed)return true;
+    if(!delayed){
+      if(!funding.length||funding[0].time>start+86400||at>=firstFundingGap.get(funding))return false;
+      const last=funding[firstIndex(funding,f=>f.time>at)-1];
+      return !!last&&at-last.time<=86400;
+    }
+    // Unordered disclosures: an internal settlement can bridge a previous gap
+    // only from its publication onward. Future rows cannot certify either edge.
+    let previous=null;
+    for(const f of funding){
+      if(f.time>at)break;
+      if(f.availableAt>at)continue;
+      if(f.time-(previous??context.bars[0].time)>86400)return false;
+      previous=f.time;
+    }
+    return previous!==null&&at-previous<=86400;
+  }
+
+  function entryEvidence(context,o,features,funding) {
     const {snapshot,status}=evidenceAt(context.evidenceIndex??indexEvidence(context.evidenceSnapshots??o.evidenceSnapshots),o.assetId,context.decisionAt);
     const buckets=snapshot?{fundamental:snapshot.fundamental,event:snapshot.event,sentiment:snapshot.sentiment??null}:null;
-    const costComplete=(context.costComplete??o.costComplete??!o.assetId?.startsWith('UM:'))===true;
+    const costComplete=costsCoveredAt(context,o,funding);
     const combined=o.evidenceMode==='combined',priceReady=!!priceKey(features);
     const available=priceReady&&(!combined||!!evidenceKey(buckets));
     let missing=null;
@@ -384,16 +567,20 @@
 
   function evaluatePolicy(context,state,o,shadow) {
     const {bars,indicators:ind,index:i,decisionAt}=context,b=bars[i];
-    const features=featureAt(bars,ind,i),ev=entryEvidence(context,o,features);
+    const funding=fundingFor(o,context.funding??o.funding),features=featureAt(bars,ind,i),ev=entryEvidence(context,o,features,funding);
     const fastValue=valueOrNull(ind.fast[i]),slowValue=valueOrNull(ind.slow[i]),trends=readTrend(fastValue,slowValue);
     const trigger=readTrigger(bars,i,o,ind),atr=positive(ind.atr[i])?ind.atr[i]:null;
     const ready=trends.known&&trigger.known&&atr!==null;
-    const protection=protect(context,state,o);
+    const protection=protect(context,state,o),barAt=j=>bars[j];
+    const rvAt=j=>ind.rv?ind.rv[j]:realizedVolatility(barAt,j);
+    const volatility=volatilityState(rvAt(i),ind.p90?ind.p90[i]:volatilityThreshold(rvAt,i));
+    const agreement=readAgreement(context,o,barAt,i,fastValue,slowValue,ev.snapshot,volatility,funding);
     const assessment=(side)=>{
       const dir=side===1?'long':'short',enabled=side===1?o.allowLong:o.allowShort;
       const trend=trends[dir],breakout=trigger[dir],signal=ready&&enabled&&trend&&breakout;
       const fundamental=!ev.combined||ev.buckets?.fundamental==='neutral'||ev.buckets?.fundamental===(side===1?'bull':'bear');
-      const underlying={enabled,trend,breakout,evidence:ev.available,event:ev.eventAllowed,fundamental,cost:ev.costComplete};
+      const underlying={enabled,trend,breakout,agreement:passesAgreement(agreement,side,o.minAgreement),
+        evidence:ev.available,event:ev.eventAllowed,fundamental,cost:ev.costComplete};
       if (shadow) return {signal,allowed:signal&&Object.values(underlying).every(Boolean)};
       const totals=ev.available&&ev.costComplete?matchingTotals(context,o,side,features,ev.buckets):emptyTotals;
       const prob=distribution(totals,o.minSamples,o.evidenceMode,!ev.costComplete?'成本数据不完整':ev.missing);
@@ -413,6 +600,8 @@
       if (!stateAllows) entryReason=side===state?.side?'已有同向仓位，不重复开仓':'必须先触发原仓退出，不直接反手';
       else if (!equityAllows) entryReason='账户权益不足，不能新增仓位';
       else if (!ev.eventAllowed) entryReason='时点事件风险要求暂停新增仓位';
+      else if (!selected.gates.agreement) entryReason=agreement.conflict?'六维指标存在多空冲突（无共识），归为看平观望，不新增仓位':
+        (side===1?'看涨':'看跌')+'一致度 '+(100*(side===1?agreement.bull:agreement.bear)).toFixed(1)+'% 未达到设底 '+(100*o.minAgreement).toFixed(2).replace(/\.?0+$/,'')+'%';
       else if (!ev.costComplete) entryReason='资金费等历史成本数据不完整，不能开仓';
       else if (!ev.available) entryReason=ev.missing;
       else if (!selected.gates.fundamental) entryReason='时点基本面与拟交易方向冲突';
@@ -428,10 +617,10 @@
     const focusProb=focus===1?long.prob:short.prob;
     const evidenceIds=ev.snapshot?[ev.snapshot.id]:[];
     const pending=reverse?(side===1?'reverseLong':'reverseShort'):exit?action(state.side,false):canOpen?action(side,true):null;
-    const formula=Object.freeze({maType:o.maType,triggerType:o.triggerType,fast:o.fast,slow:o.slow,breakout:o.breakout,
+    const formula=Object.freeze({maType:o.maType,triggerType:o.triggerType,fast:o.fast,slow:o.slow,breakout:o.breakout,minAgreement:o.minAgreement,
       fastValue,slowValue,close:valueOrNull(b.close),upper:trigger.upper,lower:trigger.lower,roc:trigger.value,
       stateAllowsLong,stateAllowsShort,equityAllows});
-    const d={...protection,side,canOpen,atr,formula,time:decisionAt,decisionAt,barTime:b.time,
+    const d={...protection,side,canOpen,atr,formula,agreement,minAgreement:o.minAgreement,time:decisionAt,decisionAt,barTime:b.time,
       assetId:o.assetId,period:o.period,index:i,longSignal:long.signal,shortSignal:short.signal,
       reason,entryReason,features,evidence:ev.snapshot,evidenceStatus:ev.status,evidenceIds,evidenceBuckets:ev.buckets,
       minProbability:o.minProbability,evidenceMode:o.evidenceMode,costComplete:ev.costComplete,
@@ -445,7 +634,7 @@
     d.decisionSnapshot={decisionId:d.decisionId,time:d.time,assetId:d.assetId,period:d.period,side:focus,
       configHash:d.configHash,strategyVersion,pNet:focusProb.pNet,grossP:focusProb.grossP,n:focusProb.n,low:focusProb.low,high:focusProb.high,
       expectancy:focusProb.expectancy,minProbability:d.minProbability,evidenceMode:d.evidenceMode,evidenceIds,
-      costComplete:d.costComplete,canOpen,formula,reason:canOpen?entryReason:reason};
+      costComplete:d.costComplete,canOpen,formula,agreement,minAgreement:o.minAgreement,reason:canOpen?entryReason:reason};
     return d;
   }
 
@@ -470,17 +659,24 @@
     return evaluatePolicy(context.index===i&&context.decisionAt===decisionAt?context:{...context,index:i,decisionAt},state,o,false);
   }
 
-  function fundingFor(options) {
-    const seen=new Map(),input=options.funding??[];
+  const emptyFunding=Object.freeze([]),fundingScope=new WeakMap(),delayedRows=new WeakMap(),firstFundingGap=new WeakMap();
+  function fundingFor(options,input=options.funding) {
+    if(input==null||input===emptyFunding)return emptyFunding;
+    if(fundingScope.has(input)&&fundingScope.get(input)===options.assetId)return input;
+    const seen=new Map();
     if (!Array.isArray(input)) throw Error('资金费记录无效。');
     for (const f of input) {
-      if (!f||!finite(f.time)||!finite(f.rate)||(f.markPrice!==undefined&&!positive(f.markPrice))) throw Error('资金费记录无效。');
-      if (f.assetId!==undefined&&options.assetId!==null&&f.assetId!==options.assetId) continue;
-      const old=seen.get(f.time);
-      if (old&&(old.rate!==f.rate||old.markPrice!==f.markPrice)) throw Error('同一时点的历史资金费记录冲突。');
-      seen.set(f.time,{time:f.time,rate:f.rate,markPrice:f.markPrice});
+      if (!f||!finite(f.time)||!finite(f.rate)||(f.markPrice!==undefined&&!positive(f.markPrice))||
+          (f.availableAt!==undefined&&(!finite(f.availableAt)||f.availableAt<f.time))) throw Error('资金费记录无效：availableAt 若提供，必须是有限数值且不早于结算时点。');
+      if (f.assetId!==undefined&&f.assetId!==options.assetId) continue;
+      const availableAt=f.availableAt??f.time,old=seen.get(f.time);
+      if (old&&(old.rate!==f.rate||old.markPrice!==f.markPrice||old.availableAt!==availableAt)) throw Error('同一时点的历史资金费记录冲突。');
+      seen.set(f.time,Object.freeze({assetId:options.assetId,time:f.time,availableAt,rate:f.rate,markPrice:f.markPrice}));
     }
-    return [...seen.values()].sort((a,b)=>a.time-b.time);
+    const rows=Object.freeze([...seen.values()].sort((a,b)=>a.time-b.time));
+    firstFundingGap.set(rows,rows.find((f,i)=>i>0&&f.time-rows[i-1].time>86400)?.time??Infinity);
+    delayedRows.set(rows,rows.filter(f=>f.availableAt>f.time).sort((a,b)=>a.availableAt-b.availableAt||a.time-b.time));
+    fundingScope.set(rows,options.assetId);return rows;
   }
 
   function replay(base,shadow) {
@@ -489,14 +685,44 @@
     let balance=o.capital,position=null,pending=null,cursor=0,peak=balance,maxDrawdown=0,current=null;
     let totalFees=0,totalSlippage=0,totalFunding=0,fundingApproximate=false,equityExhausted=false;
     const benchmarkQuantity=o.capital/(bars[first].open*(1+o.slip)*(1+o.fee));
+    // Settlement fixes ownership and fallback price. Publication fixes when the
+    // account, closed-trade ledger and shadow estimates may first see the amount.
+    const publications=base.delayedFunding,outstanding=publications.length?new Map():null;
+    let publicationCursor=0;
+    function postFunding(owner,item,approximate){
+      balance-=item.amount;owner.funding+=item.amount;totalFunding+=item.amount;
+      fundingApproximate||=approximate;
+      if(owner.fundingItems===emptyFunding)owner.fundingItems=[];
+      owner.fundingItems.push(item);
+      const trade=owner.closedTrade;
+      if(!trade)return;
+      // A delayed item is credited to the original exposure, not a later position.
+      trade.fundingItems=owner.fundingItems;trade.funding=owner.funding;trade.costs=trade.baseCosts+trade.funding;
+      trade.netPnl=trade.grossPnl-trade.costs;trade.costReturn=trade.costs/trade.entryNotional;trade.netReturn=trade.netPnl/trade.entryNotional;
+      if(owner.exitFill){owner.exitFill.costs=trade.costs;owner.exitFill.pnl=trade.netPnl;}
+    }
+    function disclose(time,inclusive){
+      while(publicationCursor<publications.length){
+        const f=publications[publicationCursor];if(inclusive?f.availableAt>time:f.availableAt>=time)break;
+        publicationCursor++;
+        const pendingItem=outstanding.get(f);
+        if(pendingItem){postFunding(pendingItem.owner,pendingItem.item,pendingItem.approximate);outstanding.delete(f);}
+      }
+    }
     function chargeFunding(time,price,inclusive,approximate=false) {
       while (cursor<funding.length&&(inclusive?funding[cursor].time<=time:funding[cursor].time<time)) {
         const f=funding[cursor++];
         if (!position||f.time<=position.entryTime) continue;
         const amount=position.side*position.quantity*(f.markPrice??price)*f.rate;
-        balance-=amount;position.funding+=amount;totalFunding+=amount;
-        fundingApproximate||=approximate||f.markPrice===undefined;
+        const item=Object.freeze({time:f.time,availableAt:f.availableAt,amount,costReturn:amount/position.notional});
+        const estimated=approximate||f.markPrice===undefined;
+        if(f.availableAt>f.time)outstanding.set(f,{owner:position,item,approximate:estimated});
+        else{
+          if(outstanding)disclose(f.time,true);
+          postFunding(position,item,estimated);
+        }
       }
+      if(outstanding)disclose(time,inclusive);
     }
     function open(i,d) {
       if (position||balance<=0) return;
@@ -510,7 +736,7 @@
       const fee=quantity*price*o.fee,slippage=quantity*Math.abs(price-raw),entryDecision=d.decisionSnapshot??null;
       balance-=fee;totalFees+=fee;totalSlippage+=slippage;
       position={side,quantity,entryPrice:price,entryRaw:raw,entryIndex:i,entryTime:bars[i].time,
-        entryFee:fee,entrySlippage:slippage,notional:quantity*price,funding:0,stop,extreme:price,
+        entryFee:fee,entrySlippage:slippage,notional:quantity*price,funding:0,fundingItems:emptyFunding,stop,extreme:price,
         trailAsOf:d.time??null,features:d.features,evidenceBuckets:d.evidenceBuckets,entryDecision,reason:d.entryReason??''};
       if (!shadow) fills.push({assetId:o.assetId,time:bars[i].time,barTime:bars[i].time,index:i,action:action(side,true),side,
         price,quantity,fee,slippage,costs:fee+slippage,reason:d.entryReason,signalIndex:d.index,signalTime:d.time,decisionSnapshot:entryDecision,entryDecision});
@@ -518,18 +744,21 @@
     function close(i,time,raw,reason,d=null) {
       const p=position,price=raw*(1-p.side*o.slip),fee=p.quantity*price*o.fee;
       const slippage=p.quantity*Math.abs(price-raw),pricePnl=p.side*p.quantity*(price-p.entryPrice);
-      const grossPnl=p.side*p.quantity*(raw-p.entryRaw),costs=p.entryFee+fee+p.entrySlippage+slippage+p.funding;
+      const grossPnl=p.side*p.quantity*(raw-p.entryRaw),baseCosts=p.entryFee+fee+p.entrySlippage+slippage,costs=baseCosts+p.funding;
       const netPnl=grossPnl-costs;
       balance+=pricePnl-fee;totalFees+=fee;totalSlippage+=slippage;
       trades.push({assetId:o.assetId,period:o.period,side:p.side,entryIndex:p.entryIndex,exitIndex:i,entryTime:p.entryTime,exitTime:time,
         entryPrice:p.entryPrice,exitPrice:price,quantity:p.quantity,entryNotional:p.notional,
-        grossPnl,netPnl,costs,fees:p.entryFee+fee,funding:p.funding,slippage:p.entrySlippage+slippage,
-        grossReturn:grossPnl/p.notional,costReturn:costs/p.notional,netReturn:netPnl/p.notional,costComplete:base.costComplete,
+        grossPnl,netPnl,costs,baseCosts,baseCostReturn:baseCosts/p.notional,fundingItems:p.fundingItems,
+        fees:p.entryFee+fee,funding:p.funding,slippage:p.entrySlippage+slippage,
+        grossReturn:grossPnl/p.notional,costReturn:costs/p.notional,netReturn:netPnl/p.notional,
+        costComplete:costsCoveredAt({bars,decisionAt:time},o,funding),
         features:p.features,evidenceBuckets:p.evidenceBuckets,entryReason:p.reason,exitReason:reason,
         entryDecision:p.entryDecision,exitDecision:d?.decisionSnapshot??null});
       if (!shadow) fills.push({assetId:o.assetId,time,barTime:bars[i].time,index:i,action:action(p.side,false),side:p.side,
         price,quantity:p.quantity,fee,slippage,costs,pnl:netPnl,reason,signalIndex:d?.index??null,signalTime:d?.time??null,
         decisionSnapshot:d?.decisionSnapshot??null,entryDecision:p.entryDecision});
+      if(outstanding){p.closedTrade=trades.at(-1);if(!shadow)p.exitFill=fills.at(-1);}
       position=null;
     }
     for (let i=first;i<bars.length;i++) {
@@ -549,9 +778,12 @@
       // observable at the close; funding/stop order within the bar is estimated.
       chargeFunding(decisionAt,b.close,false,!!hit);
       if (hit) { close(i,decisionAt,position.stop,'价格触及已生效的 ATR 保护线（根内成交，时间按收盘记）');stopped=true; }
+      // A position surviving the close owes/receives that boundary settlement
+      // even if this is the last bar. The advanced cursor prevents a second charge at the next open.
+      if(position||outstanding)chargeFunding(decisionAt,b.close,true,false);
       const value=balance+(position?position.side*position.quantity*(b.close-position.entryPrice):0);
       const context={assetId:o.assetId,period:o.period,bars,indicators:ind,index:i,decisionAt,
-        evidenceIndex:base.evidenceIndex,sampleIndex:base.sampleIndex,costComplete:base.costComplete,equity:value};
+        funding,evidenceIndex:base.evidenceIndex,sampleIndex:base.sampleIndex,equity:value};
       const d=shadow?evaluatePolicy(context,position,o,true):evaluate(context,position,o);
       if (position) { position.stop=d.stop;position.extreme=d.extreme;position.trailAsOf=d.trailAsOf; }
       pending=d.canOpen||d.exit?d:null;
@@ -573,10 +805,12 @@
   function prepare(input,inputOptions={}) {
     const options=optionsFor(inputOptions),bars=validateBars(input,options),ind=indicators(bars,options);
     const first=Math.max(options.startIndex,options.slow-1,options.atrPeriod-1,options.breakout);
-    const costComplete=options.costComplete??!options.assetId?.startsWith('UM:');
-    const base={options,bars,indicators:ind,first,costComplete,evidenceIndex:indexEvidence(options.evidenceSnapshots),funding:fundingFor(options)};
+    const base={options,bars,indicators:ind,first,evidenceIndex:indexEvidence(options.evidenceSnapshots),funding:fundingFor(options)};
+    base.delayedFunding=delayedRows.get(base.funding)??emptyFunding;
     const sampleTrades=replay(base,true).trades;
-    base.sampleIndex=indexSamples(sampleTrades,options.evidenceMode);
+    base.sampleIndex=indexSamples(sampleTrades,options.evidenceMode,base.delayedFunding.length>0);
+    // The report's terminal status is display data, never an input to historical decisions.
+    const costComplete=costsCoveredAt({bars,decisionAt:bars.at(-1).time+options.barSeconds},options,base.funding);
     const report={version:2,strategyVersion,options,bars,indicators:ind,sampleTrades,costComplete};
     prepared.set(report,base);
     return report;
@@ -587,8 +821,8 @@
     const bars=base?.bars??report.bars;
     if (!bars[index]) throw Error('回放索引超出已收盘行情范围。');
     return {assetId:o.assetId,period:o.period,bars,indicators:report.indicators,index,decisionAt:bars[index].time+o.barSeconds,
-      strategyKey:strategyKey(o),costComplete:report.costComplete,sampleTrades:report.sampleTrades,sampleIndex:base?.sampleIndex,
-      evidenceIndex:base?.evidenceIndex,evidenceSnapshots:o.evidenceSnapshots};
+      strategyKey:strategyKey(o),costComplete:o.costComplete,sampleTrades:report.sampleTrades,sampleIndex:base?.sampleIndex,
+      funding:base?.funding??fundingFor(o),evidenceIndex:base?.evidenceIndex,evidenceSnapshots:o.evidenceSnapshots};
   }
 
   function run(input,inputOptions={}) {
@@ -601,10 +835,11 @@
     };
     const warnings=['不模拟保证金清算，名义仓位最多为权益的 1 倍；期末未平仓按收盘估值，不造平仓。',
       '概率来自历史匹配样本，未经独立校准。当前行情快照不会倒灌历史。'];
-    if (!base.costComplete) warnings.push('历史资金费等成本覆盖不完整，阻止新增仓位，不输出概率。');
+    const costComplete=r.current?.decision?.costComplete??report.costComplete;
+    if (!costComplete) warnings.push('末根收盘时历史资金费等成本覆盖不完整：该时点禁止新增仓位，不输出净获利概率。');
     if (r.equityExhausted) warnings.push('账户权益已耗尽，停止新增仓位。');
     if (r.fundingApproximate) warnings.push('部分资金费使用估算标记价，或与止损处于同根 K 线，先后顺序按退出前的仓位估算。');
-    return Object.assign(report,{capital:o.capital,from:bars[base.first].time,to:bars.at(-1).time,
+    return Object.assign(report,{costComplete,capital:o.capital,from:bars[base.first].time,to:bars.at(-1).time,
       equity:r.equity,fills:r.fills,trades,stopSeries:r.stopSeries,decisions:r.decisions,current:r.current,
       probability:r.current.decision.probabilities,evidenceSource:'无概率与期望门槛的影子账本；仅取决策时点之前成熟的同组样本。',
       stats:{netReturn:ending/o.capital-1,netProfit:ending-o.capital,maxDrawdown:r.maxDrawdown,
@@ -624,5 +859,5 @@
   }
 
   return Object.freeze({run,prepare,contextFor,evaluate,describeDirection,parseEvidenceSnapshots,optionsFor,formulaOptionsFor,formulaKeys,
-    strategyKey,configHashFor,warmupBars,triggerAt,technicalAt,preview,defaults,ema,sma,probability,strategyVersion});
+    strategyKey,configHashFor,warmupBars,triggerAt,technicalAt,preview,passesAgreement,defaults,ema,sma,probability,strategyVersion});
 });

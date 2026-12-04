@@ -125,6 +125,19 @@
 .tr-formula-editor label { min-width:0; font-size:12px; }
 .tr-formula-editor label small { color:#6a7d90; font-size:11px; line-height:1.4; }
 .tr-formula-editor button { min-height:40px; white-space:normal; }
+.tr-agreement-summary { min-width:0; margin-top:13px; padding:12px; border:1px solid #c9d9e8; border-radius:7px; background:#fff; }
+#trAgreementFormulaText,.tr-agreement-note { color:#465c73; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.tr-agreement-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:10px 0; }
+.tr-agreement-card { display:grid; align-content:start; gap:6px; min-width:0; padding:10px; border:1px solid #e2e9ef; border-radius:6px; background:#f7f9fb; overflow-wrap:anywhere; }
+.tr-agreement-card>span,.tr-agreement-card>small { color:#5d6f82; font-size:11px; line-height:1.45; }
+.tr-agreement-card>strong { color:#253b52; font-size:16px; font-variant-numeric:tabular-nums; line-height:1.4; overflow-wrap:anywhere; }
+.tr-agreement-bull>strong { color:#00815b; }
+.tr-agreement-bear>strong { color:#bc3253; }
+.tr-agreement-dimensions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; min-width:0; }
+.tr-agreement-dimension { min-width:0; padding:6px 8px; border:1px solid #e1e7ed; border-radius:5px; background:#f8fafc; color:#51687b; font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
+.tr-agreement-positive { color:#08795b; border-color:#c6e4d7; background:#f3faf7; }
+.tr-agreement-negative { color:#ae3351; border-color:#f1d5db; background:#fff7f9; }
+.tr-agreement-note { margin-top:9px!important; }
 .tr-formula-results { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:13px; }
 .tr-formula-side { min-width:0; padding:12px; border:1px solid #dce5ee; border-radius:7px; background:#fff; }
 .tr-formula-side h4 { margin-bottom:8px!important; color:#243f5a; font-size:14px; }
@@ -141,9 +154,10 @@
 .tr-formula-unknown,.tr-formula-na { border-color:#e1e7ed; background:#f8fafc; }
 .tr-formula-frozen { padding:9px 10px; margin-top:10px!important; border-left:3px solid #8a75ba; background:#f8f6fc; overflow-wrap:anywhere; }
 .tr-formula-footnote { padding-top:9px; margin-top:10px!important; border-top:1px solid #e0e7ef; }
-@media(max-width:950px) { .tr-formula-editor { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:950px) { .tr-formula-editor { grid-template-columns:repeat(3,minmax(0,1fr)); } .tr-agreement-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:700px) {
   .tr-formula-results { grid-template-columns:1fr; }
+  .tr-agreement-dimensions { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .tr-formula-heading { flex-direction:column; align-items:stretch; gap:8px; }
   .tr-formula-heading>div,.tr-formula-side h4 { min-inline-size:0; }
   .tr-formula-heading :is(h3,p),.tr-formula-side h4 { overflow-wrap:anywhere; }

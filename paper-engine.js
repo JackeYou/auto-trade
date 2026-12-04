@@ -31,6 +31,9 @@
         !['combined','technical'].includes(c.evidenceMode)||!['allowLong','allowShort','requireStrategySnapshot'].every(k=>typeof c[k]==='boolean')){
       throw Error('模拟盘参数无效。');
     }
+    // Bare decisions are retained only for legacy low-level execution fixtures.
+    // An explicit positive floor always requires the shared strategy proof.
+    if(c.minAgreement>0)c.requireStrategySnapshot=true;
     return c;
   }
 
@@ -136,11 +139,12 @@
     if(fresh){s.lastPrice=mark;s.lastQuoteTime=q.time;}
     const funding=input.funding??[];
     if(!Array.isArray(funding)||funding.some(f=>!f||!positive(f.time)||!finite(f.rate)||(f.assetId!==undefined&&!validAsset(f.assetId))||
+        (f.availableAt!==undefined&&(!finite(f.availableAt)||f.availableAt<f.time))||
         (f.markPrice!==undefined&&!positive(f.markPrice))))throw Error('模拟资金费记录无效。');
     const applied=new Set(s.fundingApplied);
     for(const f of [...funding].sort((a,b)=>a.time-b.time)){
       const assetId=f.assetId??c.assetId,key=assetId+':'+f.time;
-      if(f.time<=s.startedAt||f.time>now||applied.has(key))continue;
+      if(f.time<=s.startedAt||(f.availableAt??f.time)>now||applied.has(key))continue;
       // Delayed public funding follows the exposure at settlement, not the current symbol or side.
       const owner=s.position&&s.position.assetId===assetId&&s.position.entryTime<f.time?s.position:
         s.trades.find(t=>t.assetId===assetId&&t.entryTime<f.time&&t.exitTime>=f.time);
@@ -216,13 +220,16 @@
       const snapshot=d.decisionSnapshot??null;
       if(c.requireStrategySnapshot){
         const api=engine(),matchesPolicy=snapshot&&snapshot.time===d.time&&snapshot.assetId===c.assetId&&snapshot.period===c.period&&
-          snapshot.minProbability===c.minProbability&&snapshot.evidenceMode===c.evidenceMode&&snapshot.strategyVersion===api.strategyVersion&&
+          snapshot.minAgreement===c.minAgreement&&snapshot.minProbability===c.minProbability&&snapshot.evidenceMode===c.evidenceMode&&snapshot.strategyVersion===api.strategyVersion&&
           snapshot.configHash===api.configHashFor(c)&&api.formulaKeys.every(key=>snapshot.formula?.[key]===c[key]);
         if(!matchesPolicy){s.reason='收盘决策与当前账户的固定策略配置不符，不执行；盘口保护仍有效。';return finish();}
       }
       s.lastDecisionTime=d.time;
       const side=d.side??0,priorSide=s.position?.side??0,timely=now-d.time<=c.executionWindowSeconds;
-      const proved=!c.requireStrategySnapshot||!!(snapshot.canOpen&&snapshot.side===side);
+      // Admission checks apply only to new exposure, never to a valid exit or stop.
+      const proved=!c.requireStrategySnapshot||!!(snapshot.canOpen===true&&snapshot.side===side&&snapshot.costComplete===true&&
+        finite(snapshot.pNet)&&snapshot.pNet>c.minProbability&&positive(snapshot.expectancy)&&
+        snapshot.agreement?.minAgreement===c.minAgreement&&engine().passesAgreement(snapshot.agreement,side,c.minAgreement));
       s.decision={time:d.time,side,exit:d.exit,canOpen:d.canOpen,timely,reason:String(d.reason??''),decisionSnapshot:snapshot};
       if(s.position&&d.exit)close(d.exitReason||d.reason||'收盘趋势退出',d);
       if(s.position&&!d.exit){

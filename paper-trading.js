@@ -6,7 +6,8 @@
   const fmt=(v,d=2)=>Number.isFinite(v)?v.toLocaleString('zh-CN',{maximumFractionDigits:d}):'—';
   const percent=v=>Number.isFinite(v)?(v>0?'+':'')+(v*100).toFixed(2)+'%':'—';
   const rate=v=>Number.isFinite(v)?(v*100).toFixed(1)+'%':'—';
-  const time=v=>Number.isFinite(v)?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(v*1000)):'—';
+  const dateTimeFormat=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  const time=v=>Number.isFinite(v)?dateTimeFormat.format(new Date(v*1000)):'—';
   const label={openLong:'开多',closeLong:'平多',openShort:'开空',closeShort:'平空'};
   const direction=s=>s===1?'多头':s===-1?'空头':'空仓';
   const evidenceLabel=mode=>mode==='technical'?'量价技术诊断（非综合概率）':'综合时点证据';
@@ -49,14 +50,18 @@
     const raw=localStorage.getItem(KEY);if(!raw)return null;
     const value=JSON.parse(raw);
     if(value?.schema!==1||!value.config?.asset?.id||!['running','paused'].includes(value.mode))throw Error('保存的模拟账户格式不正确，已停止自动执行。');
+    const original=value.account?.config??{};
     value.account=window.PaperEngine.restore(value.account);
     const c=value.account.config,api=window.TrendEngine,version=api.strategyVersion;
     if(c.assetId!==value.config.asset.id||c.period!==value.config.tf)throw Error('模拟账户标的与配置不一致，已停止执行。');
-    if(value.strategyVersion!==version||!c.requireStrategySnapshot){
-      // Existing formula-period settings, if saved, are part of the account, never the live form.
-      const formula=api.formulaOptionsFor({...c,...value.config.options});
+    if(value.strategyVersion!==version||!c.requireStrategySnapshot||original.minAgreement===undefined){
+      // Reconcile only frozen records, never the editable form. A conflicting
+      // saved value is not a license to overwrite an existing account strategy.
+      const options=value.config.options??{};
+      if(api.formulaKeys.some(k=>original[k]!==undefined&&options[k]!==undefined&&original[k]!==options[k]))throw Error('保存的账户公式与冻结设置冲突，已停止执行。');
+      const formula=api.formulaOptionsFor({...options,...original});
       Object.assign(c,formula);
-      value.strategyVersion=version;value.mode='paused';value.account.needsResume=true;c.requireStrategySnapshot=true;
+      value.strategyVersion=version;value.mode='paused';value.account.status='paused';value.account.needsResume=true;c.requireStrategySnapshot=true;
       value.config.options={...value.config.options,...formula,minProbability:c.minProbability,evidenceMode:c.evidenceMode,
         executionWindowSeconds:c.executionWindowSeconds,requirePositiveExpectancy:true};
       value.account.decision=null;value.metrics=null;
@@ -256,8 +261,8 @@
         if(!manualClose){
           try{
             const usable=compatible(research,current.config)&&researchKey===keyFor(current.config);
-            if(!usable||research.bars.at(-1)?.time!==live.closed?.time)refreshResearch(current.config);
             if(usable){analysis=window.TrendSession.decide(research,protectedAccount,live);decision=analysis.decision;}
+            if(!analysis?.metrics.historyFresh)refreshResearch(current.config);
           }catch(error){researchError=error;}
         }
         const cutoff=Math.max(current.resumeCutoff||protectedAccount.startedAt,openedAt,evidenceChangedAt);
@@ -313,7 +318,7 @@
     if(!assessmentDirty){$('ppFundamental').value=assessment?.fundamental||'unknown';$('ppEvent').value=assessment?.event||'unknown';}
     $('ppAssessmentTime').textContent=waiting?'先选择一个可模拟的合约。':(assessment?'保存 '+time(assessment.availableAt)+' · 失效 '+time(assessment.expiresAt):'未保存当前标的人工证据。')+
       ' 只用于 '+config.asset.id+'，保存起 24 小时，不改写此前收盘。综合估计还需匹配的历史样本。';
-    $('ppConfig').textContent=[maLabel(a.config),triggerLabel(a.config),evidenceLabel(a.config.evidenceMode),'pNet 严格 > '+rate(a.config.minProbability),'E 严格 > 0',
+    $('ppConfig').textContent=[maLabel(a.config),triggerLabel(a.config),'一致度设底 ≥ '+rate(a.config.minAgreement),evidenceLabel(a.config.evidenceMode),'pNet 严格 > '+rate(a.config.minProbability),'E 严格 > 0',
       '单笔风险 '+rate(a.config.riskPerTrade),'单边手续费 '+(a.config.fee*100).toFixed(4)+'%','额外滑点 '+(a.config.slip*100).toFixed(4)+'%',
       'ATR '+fmt(a.config.atrMultiple,1)+' 倍',a.config.allowLong&&a.config.allowShort?'多空双向':a.config.allowLong?'只做多':'只做空'].join('；')+'。';
     renderFormula();renderLedger();
@@ -350,11 +355,16 @@
       metric(source+' '+triggerLabel(spec),spec.triggerType==='roc'?percent(formula?.roc):fmt(formula?.upper,6)+' / '+fmt(formula?.lower,6),
         '本根价格 '+close+(spec.triggerType==='roc'?'；符号对应方向':'；显示上轨 / 下轨')),
       metric(preview?'未收盘 ATR':'收盘 ATR / 量比',preview?fmt(data?.preview?.atr,6):fmt(data?.atr,6)+' / '+fmt(data?.volumeRatio)));
+    const agreement=preview?data?.preview?.agreement:data?.agreement;
+    if(agreement)$('ppSignalValues').append(metric(source+'一致度（非概率）',
+      '看涨 '+rate(agreement.bull)+' / 看跌 '+rate(agreement.bear)+' / 看平 '+rate(agreement.flat),
+      (agreement.conflict?'多空冲突，禁止开仓；':'')+'已观测 '+agreement.knownDimensions+'/6；设底 '+rate(agreement.minAgreement)));
     if(data?.evidence&&!preview)$('ppSignalValues').append(metric('时点证据',data.evidence.id,data.evidence.source+' · '+time(data.evidence.availableAt)));
   }
   function snapshotText(snapshot){
     return snapshot?rate(snapshot.pNet)+' / '+rate(snapshot.minProbability)+' / '+percent(snapshot.expectancy)+'；'+
       fmt(snapshot.n,0)+' 笔 · '+time(snapshot.time)+(snapshot.formula?' · '+maLabel(snapshot.formula)+' · '+triggerLabel(snapshot.formula):' · 旧公式未记录')+
+      (snapshot.agreement?' · 方向一致度 '+rate(snapshot.side===1?snapshot.agreement.bull:snapshot.agreement.bear)+' / 设底 '+rate(snapshot.minAgreement):' · 一致度未记录')+
       (snapshot.evidenceIds?.length?' · '+snapshot.evidenceIds.join(', '):''):'—（未记录）';
   }
   function renderLedger(){

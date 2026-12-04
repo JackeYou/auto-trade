@@ -7,11 +7,13 @@
   'use strict';
   const PERIODS={'1h':3600,'4h':14400,'1d':86400,'1w':604800};
   const ENDPOINTS={um:'https://fapi.binance.com/fapi/v1',cm:'https://dapi.binance.com/dapi/v1'};
+  const HISTORY_LIMIT=256,SESSION_LIMIT=128,PROGRESS_INTERVAL=150;
   const engines=()=>root.TrendEngine||(typeof require==='function'?require('./trend-engine.js'):null);
   const clock=()=>Date.now()/1000;
   const sessions=new Map(),barCache=new Map(),historyCache=new Map(),fundingCache=new Map();
   let universeCache=null,snapshot=null,active=null,lastSessionConfig=null,nextRequestAt=0,nextFundingAt=0,blockedUntil=0;
   const finite=x=>Number.isFinite(x);
+  const wireNumber=x=>(typeof x==='number'||(typeof x==='string'&&x.trim()!==''))&&finite(Number(x));
   function abortError(){const e=Error('扫描已取消');e.name='AbortError';return e;}
   function assertActive(signal){if(signal?.aborted)throw abortError();}
   function pause(ms,signal){
@@ -74,6 +76,11 @@
     for(const row of rows){
       if(!Array.isArray(row)||row.length<7)throw Error('K 线缺少收盘时间');
       const b={time:Number(row[0])/1000,open:Number(row[1]),high:Number(row[2]),low:Number(row[3]),close:Number(row[4]),volume:Number(row[5]),closeTime:Number(row[6])/1000};
+      const rawBuy=row[9];
+      if(typeof rawBuy==='number'||(typeof rawBuy==='string'&&rawBuy.trim()!=='')){
+        const buy=Number(rawBuy);
+        if(finite(buy)&&buy>=0&&buy<=b.volume)b.takerBuyVolume=buy;
+      }
       if(b.closeTime>=asOf||b.time+barSeconds>asOf)continue;
       if(!Object.values(b).every(finite)||b.time<=0||b.high<b.low||b.low<=0||b.open<b.low||b.open>b.high||b.close<b.low||b.close>b.high||b.volume<0)throw Error('K 线价格或时间无效');
       parsed.push(b);
@@ -96,17 +103,27 @@
     barCache.set(key,bars);if(barCache.size>2000)barCache.delete(barCache.keys().next().value);
     return bars;
   }
+  function cacheHistory(key,bars){
+    // Keep only the newest bucket for a symbol/period/count, not many copies of
+    // almost identical history. Exact-key hits still use the exchange cutoff.
+    const prefix=key.slice(0,key.lastIndexOf('|')+1);
+    for(const oldKey of historyCache.keys())if(oldKey!==key&&oldKey.startsWith(prefix))historyCache.delete(oldKey);
+    historyCache.delete(key);historyCache.set(key,bars);
+    if(historyCache.size>HISTORY_LIMIT)historyCache.delete(historyCache.keys().next().value);
+  }
   async function history(asset,tf,count,asOf,signal){
     const seconds=PERIODS[tf],offset=tf==='1w'?345600:0;
     const key=asset.id+'|'+tf+'|'+count+'|'+Math.floor((asOf-offset)/seconds);
-    if(historyCache.has(key))return historyCache.get(key);
+    if(historyCache.has(key)){
+      const cached=historyCache.get(key);historyCache.delete(key);historyCache.set(key,cached);return cached;
+    }
     const prefix=asset.id+'|'+tf+'|'+count+'|';
     const previous=[...historyCache.entries()].filter(([k,v])=>k.startsWith(prefix)&&v.length).map(([,v])=>v).sort((a,b)=>b.at(-1).time-a.at(-1).time)[0];
     if(previous&&asOf>previous.at(-1).time&&asOf-previous.at(-1).time<Math.min(900*seconds,200*86400)){
       const update=await request(asset.kind,'klines',{symbol:asset.symbol,interval:tf,startTime:previous.at(-1).time*1000,endTime:Math.floor(asOf*1000)-1,limit:1000},signal);
       const bars=validateSequence([...new Map([...previous,...barsOf(update,asOf,seconds)].map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time).slice(-count),tf);
       if(asOf-(bars.at(-1).time+seconds)>=seconds)throw Error('增量历史未覆盖最新收盘');
-      historyCache.set(key,bars);if(historyCache.size>40)historyCache.delete(historyCache.keys().next().value);return bars;
+      cacheHistory(key,bars);return bars;
     }
     const rows=[];let end=Math.floor(asOf*1000)-1;
     for(let page=0;page<64&&rows.length<count;page++){
@@ -125,29 +142,45 @@
       if(asset.kind==='cm'&&result.length<limit&&Number(result[0][0])>params.startTime+seconds*1000)break;
     }
     const bars=validateSequence([...new Map(rows.map(b=>[b.time,b])).values()].sort((a,b)=>a.time-b.time).slice(-count),tf);
-    historyCache.set(key,bars);if(historyCache.size>40)historyCache.delete(historyCache.keys().next().value);
+    cacheHistory(key,bars);
     return bars;
   }
   async function fundingHistory(asset,bars,tf,asOf,signal){
-    const from=bars[0].time,to=Math.min(asOf,bars.at(-1).time+PERIODS[tf]);
+    const first=bars[0].time,from=Math.max(0,first-86400),to=Math.min(asOf,bars.at(-1).time+PERIODS[tf]);
     const key=asset.id+'|'+from+'|'+to,cached=fundingCache.get(key);
-    if(cached&&(cached.fundingComplete||clock()-cached.cachedAt<30))return cached;
+    if(cached&&((cached.immutable&&cached.value.fundingComplete)||clock()-cached.value.cachedAt<30))return cached.value;
     let cursor=Math.floor(from*1000),finished=false;const rows=[];
     for(let page=0;page<64;page++){
-      const data=await request(asset.kind,'fundingRate',{symbol:asset.symbol,startTime:cursor,endTime:Math.floor(to*1000)-1,limit:1000},signal);
+      const data=await request(asset.kind,'fundingRate',{symbol:asset.symbol,startTime:cursor,endTime:Math.floor(to*1000),limit:1000},signal);
       if(!Array.isArray(data))throw Error('资金费历史格式无效');
       for(const r of data){
-        const time=Number(r.fundingTime)/1000,rate=Number(r.fundingRate),markPrice=Number(r.markPrice);
-        if(r.symbol!==asset.symbol||!finite(time)||!finite(rate))throw Error('资金费历史数据无效');
-        if(time>=from&&time<to)rows.push({time,rate,...(markPrice>0?{markPrice}:{})});
+        if(!r||r.symbol!==asset.symbol||!wireNumber(r.fundingTime)||Number(r.fundingTime)<=0||!wireNumber(r.fundingRate))throw Error('资金费历史数据无效');
+        const time=Number(r.fundingTime)/1000,rate=Number(r.fundingRate),row={time,rate};
+        if(r.markPrice!==undefined&&r.markPrice!==null&&r.markPrice!==''){
+          if(!wireNumber(r.markPrice)||Number(r.markPrice)<=0)throw Error('资金费历史标记价无效');
+          row.markPrice=Number(r.markPrice);
+        }
+        if(r.availableAt!==undefined&&r.availableAt!==null){
+          if(!wireNumber(r.availableAt)||Number(r.availableAt)<Number(r.fundingTime))throw Error('资金费历史发布时间无效');
+          row.availableAt=Number(r.availableAt)/1000;
+        }
+        if(time>=from&&time<=to)rows.push(row);
       }
       if(data.length<1000){finished=true;break;}
       const next=Number(data.at(-1).fundingTime)+1;if(!finite(next)||next<=cursor)throw Error('资金费分页没有向前推进');
-      cursor=next;if(cursor>=to*1000){finished=true;break;}
+      cursor=next;if(cursor>Math.floor(to*1000)){finished=true;break;}
     }
     const funding=[...new Map(rows.map(r=>[r.time,r])).values()].sort((a,b)=>a.time-b.time);
-    const result={funding,cachedAt:clock(),fundingComplete:finished&&funding.length>0&&funding[0].time<=from+86400&&funding.at(-1).time>=to-86400&&funding.every((f,i)=>i===0||f.time-funding[i-1].time<=86400)};
-    fundingCache.set(key,result);if(fundingCache.size>80)fundingCache.delete(fundingCache.keys().next().value);
+    const result={funding,cachedAt:clock(),fundingFetched:finished,fundingComplete:false};
+    // Future publications remain available for later decisions, but cannot fill
+    // a historical cost-coverage gap before either the close or observed clock.
+    const cutoff=Math.min(to,result.cachedAt),visible=funding.filter(f=>(f.availableAt??f.time)<=cutoff);
+    result.fundingComplete=finished&&visible.length>0&&visible[0].time<=first+86400&&visible.at(-1).time>=to-86400&&visible.every((f,i)=>i===0||f.time-visible[i-1].time<=86400);
+    // Settlement intervals vary, and even a pre-close record can be published
+    // late. Every recent close uses the short TTL, regardless of endpoint rows.
+    // Coverage is separate from cache finality; keep ledger cost status intact.
+    const pendingSettlement=result.cachedAt-to<300;
+    fundingCache.set(key,{value:result,immutable:!pendingSettlement});if(fundingCache.size>80)fundingCache.delete(fundingCache.keys().next().value);
     return result;
   }
   function unknownMetric(trend=false,breakout=false,enabled=true){return {known:false,n:0,p:null,pNet:null,netP:null,grossP:null,G:null,L:null,c:null,expectancy:null,low:null,high:null,trend,breakout,enabled,canOpen:false};}
@@ -168,7 +201,16 @@
     const cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
     const ownSignal=controller.signal;
     snapshot={asOf:clock(),tf:config.tf,total:0,scanned:0,failed:0,candidates:0,phase:'discovering',complete:false,cancelled:false,rows:[],universeFailures:[]};
-    const publish=()=>{snapshot.candidates=snapshot.rows.filter(r=>r.status==='candidate').length;onProgress?.({...snapshot,rows:[...snapshot.rows].sort(compareRows)});};
+    let publishedAt=-Infinity,publishedScanned=-1,progressRows=snapshot.rows;
+    const publish=(force=false)=>{
+      const at=Date.now(),firstResult=snapshot.scanned===1&&publishedScanned<1;
+      if(!force&&!firstResult&&at-publishedAt<PROGRESS_INTERVAL)return;
+      publishedAt=at;publishedScanned=snapshot.scanned;
+      // Progress already shares mutable row objects. Reuse one ordered view per
+      // scan instead of cloning the entire universe after every symbol. The UI
+      // sorts its own visible view; phase/final/new-candidate updates stay immediate.
+      if(onProgress){progressRows.sort(compareRows);onProgress({...snapshot,rows:progressRows});}
+    };
     const failRow=(row,error)=>{row.status='error';row.reason=error.message;row.researchReady=false;snapshot.failed++;};
     async function workers(items,job){
       let cursor=0;
@@ -180,7 +222,7 @@
       const failure=results.find(r=>r.status==='rejected');if(failure)throw failure.reason;
     }
     try{
-      publish();const universe=await discover(ownSignal);snapshot.universeFailures=universe.failures;snapshot.total=universe.assets.length;
+      publish(true);const universe=await discover(ownSignal);snapshot.universeFailures=universe.failures;snapshot.total=universe.assets.length;
       if(universe.failures.some(f=>f.rateLimited))throw limitError(blockedUntil/1000);
       if(!universe.assets.length)throw Error(universe.failures.map(f=>f.reason).join('；')||'Binance 未返回交易中的永续合约');
       const marketData={};
@@ -195,7 +237,7 @@
         const ticker=marketData[asset.kind].tickers.get(asset.symbol),volume=asset.kind==='um'?Number(ticker?.quoteVolume):Number(ticker?.volume)*asset.contractSize;
         return {asset,status:'waiting',reason:'等待 '+triggerLabel(formula.triggerType)+' 筛选',side:0,metrics:null,volume24h:finite(volume)?volume:null,spread:null,signalTime:null,executable:asset.kind==='um'&&['USDT','USDC'].includes(asset.quote),researchReady:false};
       }).sort((a,b)=>(b.volume24h||0)-(a.volume24h||0));
-      publish();
+      progressRows=[...snapshot.rows];publish(true);
       await workers(snapshot.rows,async row=>{
         let processed=false;
         try{
@@ -205,7 +247,7 @@
           row.side=trigger.long&&settings.allowLong?1:trigger.short&&settings.allowShort?-1:0;
           row.signalTime=b.time+PERIODS[config.tf];
           row.metrics={long:unknownMetric(false,trigger.long,settings.allowLong),short:unknownMetric(false,trigger.short,settings.allowShort),
-            lastClosedTime:row.signalTime,price:b.close,formula:{...formula,fastValue:null,slowValue:null,close:b.close,
+            lastClosedTime:row.signalTime,price:b.close,agreement:null,minAgreement:formula.minAgreement,formula:{...formula,fastValue:null,slowValue:null,close:b.close,
               upper:trigger.upper,lower:trigger.lower,roc:trigger.value}};
           processed=true;row.status=row.side?'waiting':trigger.known?'no_signal':'insufficient';
           row.reason=row.side?label+'成立，等待完整历史研究':trigger.known?label+'未通过启用方向，当前没有入场信号':label+'所需的完整收盘数据不足';
@@ -214,7 +256,7 @@
       });
       assertActive(ownSignal);
       if(Date.now()<blockedUntil)throw limitError(blockedUntil/1000);
-      snapshot.phase='researching';publish();
+      snapshot.phase='researching';publish(true);
       await workers(snapshot.rows.filter(r=>r.status==='waiting'&&r.side),async row=>{
         try{
           const bars=await history(row.asset,config.tf,row.executable?config.count+warmup:warmup,snapshot.asOf,ownSignal);
@@ -234,29 +276,31 @@
             row.researchReady=false;
           }else{
             let funding;
-            try{funding=await fundingHistory(row.asset,bars,config.tf,snapshot.asOf,ownSignal);}catch(error){if(['AbortError','RateLimitError'].includes(error.name))throw error;funding={funding:[],fundingComplete:false,error:error.message};}
+            try{funding=await fundingHistory(row.asset,bars,config.tf,snapshot.asOf,ownSignal);}catch(error){if(['AbortError','RateLimitError'].includes(error.name))throw error;funding={funding:[],fundingFetched:false,fundingComplete:false,error:error.message};}
             const book=await request(row.asset.kind,'ticker/bookTicker',{symbol:row.asset.symbol},ownSignal);
             const bid=Number(book.bidPrice),ask=Number(book.askPrice);
             if(book.symbol!==row.asset.symbol||!finite(bid)||!finite(ask)||!(bid>0)||!(ask>=bid))throw Error('买卖报价无效');
             row.spread=(ask-bid)/(bid/2+ask/2);
             const options={...settings,assetId:row.asset.id,asOf:snapshot.asOf,
-              startIndex:Math.max(0,bars.length-config.count),funding:funding.funding,costComplete:funding.fundingComplete,evidenceSnapshots};
+              startIndex:Math.max(0,bars.length-config.count),funding:funding.funding,fundingFetched:funding.fundingFetched===true,
+              costComplete:funding.fundingFetched===true?undefined:false,evidenceSnapshots};
             const report=api.prepare(bars,options),ctx=api.contextFor(report),d=api.evaluate(ctx,null,report.options),{indicators:ind,index:i}=ctx;
             const long=api.describeDirection(d,'long'),short=api.describeDirection(d,'short');
             row.side=d.side;
             row.metrics={long,short,lastClosedTime:d.time,price:bid/2+ask/2,formula:d.formula,
-              atr:d.atr,volumeRatio:ind.volumeRatio[i],minProbability:d.minProbability,evidenceMode:d.evidenceMode};
+              agreement:d.agreement,minAgreement:d.minAgreement,atr:d.atr,volumeRatio:ind.volumeRatio[i],minProbability:d.minProbability,evidenceMode:d.evidenceMode};
             const chosen=d.side===1?long:short;
-            row.status=!d.side?'no_signal':d.canOpen?'candidate':!d.costComplete||!chosen.gates.event?'blocked':!chosen.known?'insufficient':'blocked';
+            row.status=!d.side?'no_signal':d.canOpen?'candidate':!d.costComplete||!chosen.gates.event||!chosen.gates.agreement?'blocked':!chosen.known?'insufficient':'blocked';
             row.reason=d.reason;row.decisionSnapshot=d.decisionSnapshot;
             const context={asOf:snapshot.asOf,source:'Binance',...funding,missing:[],notes:['开仓资格与模拟盘共用收盘决策；观察到的价差不重估历史净胜率。']};
             const session={asset:row.asset,tf:config.tf,bars:report.bars,report,options:report.options,context,count:config.count,asOf:snapshot.asOf,evidenceSnapshots};
             const key=sessionKey(row.asset.id,{...config,options:report.options});
-            sessions.delete(key);sessions.set(key,session);if(sessions.size>40)sessions.delete(sessions.keys().next().value);
+            sessions.delete(key);sessions.set(key,session);if(sessions.size>SESSION_LIMIT)sessions.delete(sessions.keys().next().value);
             row.researchReady=true;
           }
         }catch(error){if(error.name==='AbortError')throw error;failRow(row,error);}
-        publish();
+        if(row.status==='candidate')snapshot.candidates++;
+        publish(row.status==='candidate');
       });
       assertActive(ownSignal);
       if(Date.now()<blockedUntil)throw limitError(blockedUntil/1000);
@@ -266,7 +310,7 @@
       if(error.retryAt)snapshot.retryAt=error.retryAt;
       // Retain unprocessed rows as waiting; never label an interrupted scan complete.
     }finally{
-      signal?.removeEventListener('abort',cancel);active=null;snapshot.finishedAt=clock();snapshot.rows.sort(compareRows);publish();
+      signal?.removeEventListener('abort',cancel);active=null;snapshot.finishedAt=clock();snapshot.rows.sort(compareRows);publish(true);
     }
     return snapshot;
   }
