@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const Engine = require('../trend-engine.js');
+const {ticker24h} = require('./trend-browser-smoke.test.cjs');
 
 const source = fs.readFileSync(path.join(__dirname, '../trend-bridge.js'), 'utf8');
 const closeMs = Date.UTC(2025, 0, 6); // Monday 00:00 UTC
@@ -19,7 +20,7 @@ const futures = [future('BTC'), future('ETH'), future('IMPOSTOR','PEPEUSDT'),
   future('1000PEPE'), future('1000000TINY'), future('1000OTHER','1000OTHERUSDC',{quote:'USDC'}),
   future('1000ONLY','1000ONLYUSDT_250627',{expiry:Date.UTC(2025,5,27)})];
 
-function harness(t, {intercept, preview=Engine.livePreview}={}) {
+function harness(t, {intercept, preview=Engine.livePreview, ticker=ticker24h}={}) {
   t.mock.timers.enable({apis:['Date','setTimeout'], now:closeMs-10000});
   const calls=[], evaluations=[], directory={items:new Map(),updated:0};
   let directoryLoads=0;
@@ -50,7 +51,7 @@ function harness(t, {intercept, preview=Engine.livePreview}={}) {
     if(name==='fundingRate')return [{symbol,fundingRate:'.0001',fundingTime:now-3600000}];
     if(name==='premiumIndex')return {symbol,lastFundingRate:'.001',time:now};
     if(u.pathname==='/fng/')return {data:[{value:'20',timestamp:String(Math.floor(now/1000)-60)}]};
-    if(name==='24hr')return JSON.parse(p.get('symbols')).map(symbol=>({symbol,quoteVolume:'100',priceChangePercent:'2',closeTime:now}));
+    if(name==='24hr')return JSON.parse(p.get('symbols')).map(symbol=>ticker(symbol,now));
     throw Error('Unmapped offline URL '+u);
   }
   const window={addEventListener(){},TrendEngine:{...Engine,livePreview(...args){
@@ -164,18 +165,127 @@ test('metricsForClose retains the pre-close sample after a new live bar, indepen
   assert.equal(h.api.metricsForClose(a.id,'1h',after.asOf+periods['1h']+1),null);
 });
 
-test('weekly OI uses the Monday start and daily history, and global market data keeps its own observation time',async t=>{
-  const h=harness(t),a=futures[0];
+const basketCalls=h=>h.calls.filter(({u})=>u.pathname.endsWith('/ticker/24hr'));
+
+// Each VM starts with an empty market cache, even when the preview selects another contract.
+for(const asset of [futures[0],futures[1]]){
+  test(asset.symbol+' gets six numeric votes from one ten-symbol basket on its first tick',async t=>{
+    const h=harness(t);
+    const {liveMetrics,agreement}=await h.api.liveFactors(asset,'1h');
+    const calls=basketCalls(h);
+    assert.equal(calls.length,1);
+    const {u}=calls[0];
+    assert.equal(u.origin+u.pathname,'https://spot.test/api/v3/ticker/24hr');
+    const symbols=['BTC','ETH','BNB','SOL','XRP','ADA','DOGE','AVAX','LINK','LTC'].map(base=>base+'USDT');
+    assert.deepEqual(JSON.parse(u.searchParams.get('symbols')).sort(),symbols.sort());
+
+    // The eight flat tickers together contribute 100 at either price.
+    // At open, BTC is 200 of 400. At last, it is 150 of 600. Its quote volume is 175 of 500.
+    assert.equal(liveMetrics.btcTurnoverShare,25);
+    assert.equal(liveMetrics.btcDominanceChange,-25);
+    assert.equal(liveMetrics.breadth,.1); // (225 up - 175 down) / 500
+    assert.equal(agreement.knownDimensions,6);
+    const expected={trend:1,cvd:1000,obi:.5,leverage:.1,fgi:.6,macro:-25};
+    for(const [key,value] of Object.entries(expected)){
+      const d=agreement.dimensions.find(d=>d.key===key);
+      assert.equal(d?.status,'known',key);
+      assert.equal(d.score,1,key);
+      assert.ok(Number.isFinite(d.value)&&Math.abs(d.value-value)<1e-12,key+' expected '+value+', got '+d.value);
+    }
+  });
+}
+
+function assertBreadthWithoutShare({liveMetrics,agreement,asOf},expectedBreadth){
+  assert.equal(liveMetrics.breadth,expectedBreadth);
+  assert.equal(liveMetrics.observedAt.breadth,asOf);
+  for(const key of ['btcTurnoverShare','btcDominanceChange']){
+    assert.equal(liveMetrics[key],undefined,key);
+    assert.equal(liveMetrics.observedAt[key],undefined,key);
+  }
+  const macro=agreement.dimensions.find(d=>d.key==='macro');
+  assert.deepEqual([macro.status,macro.score,macro.value],['missing',0,null]);
+  assert.equal(agreement.knownDimensions,5);
+  assert.equal(agreement.denominator,5);
+}
+
+for(const [problem,symbol,fields] of [
+  ['missing base volume','BTCUSDT',{volume:undefined}],
+  ['nonnumeric base volume','ETHUSDT',{volume:'invalid'}],
+  ['negative base volume','SOLUSDT',{volume:'-1'}],
+  ['missing opening price','ADAUSDT',{openPrice:undefined}],
+  ['blank opening price','ETHUSDT',{openPrice:' '}],
+  ['zero opening price','BTCUSDT',{openPrice:'0'}],
+  ['negative opening price','LTCUSDT',{openPrice:'-1'}],
+  ['missing last price','LINKUSDT',{lastPrice:null}],
+  ['nonnumeric last price','BNBUSDT',{lastPrice:'invalid'}],
+  ['zero last price','AVAXUSDT',{lastPrice:'0'}],
+  ['negative last price','XRPUSDT',{lastPrice:'-1'}],
+  ['an overflowing marked total','ETHUSDT',{lastPrice:'1e308'}]
+]){
+  test(problem+' preserves valid breadth and leaves the macro vote missing',async t=>{
+    const h=harness(t,{ticker:(s,at)=>{
+      const row=ticker24h(s,at);
+      return s===symbol?{...row,...fields}:row;
+    }});
+    assertBreadthWithoutShare(await h.api.liveFactors(futures[0],'1h'),.1);
+  });
+}
+
+test('zero BTC volume is a known zero share until the whole basket has zero base volume',async t=>{
+  let allZero=false;
+  const h=harness(t,{ticker:(symbol,at)=>{
+    const row=ticker24h(symbol,at);
+    if(symbol==='BTCUSDT')return {...row,volume:'0',quoteVolume:'0'};
+    return allZero?{...row,volume:'0'}:row;
+  }});
+  const first=await h.api.liveFactors(futures[0],'1h');
+  const macro=first.agreement.dimensions.find(d=>d.key==='macro');
+  assert.deepEqual([first.liveMetrics.btcTurnoverShare,first.liveMetrics.btcDominanceChange],[0,0]);
+  assert.deepEqual([macro.status,macro.score,macro.value],['known',1,0]);
+
+  allZero=true;
+  h.tick(60000);
+  const next=await h.api.liveFactors(futures[0],'1h');
+  assertBreadthWithoutShare(next,9/13); // 225 up / (225 up + 100 flat)
+});
+
+test('weekly OI uses the Monday start and daily history while the global basket refreshes at exactly 60 seconds',async t=>{
+  let repriced=false;
+  const h=harness(t,{ticker:(symbol,at)=>{
+    const row=ticker24h(symbol,symbol==='LTCUSDT'?at-2000:at);
+    if(repriced&&symbol==='BTCUSDT')return {...row,lastPrice:'225',quoteVolume:'275',priceChangePercent:'125'};
+    return row;
+  }});
+  const a=futures[0];
   h.tick(15000);
   const first=await h.api.liveFactors(a,'1w');
   const history=h.calls.find(({u})=>u.pathname.endsWith('/openInterestHist')).u.searchParams;
   assert.equal(history.get('period'),'1d');assert.equal(history.get('limit'),'8');assert.equal(Number(history.get('startTime')),closeMs);
-  assert.equal(first.agreement.dimensions.find(d=>d.key==='macro').status,'missing','first observation has no BTC share delta');
-  h.tick(60000);
-  const second=await h.api.liveFactors(a,'1w');
-  assert.equal(second.agreement.knownDimensions,6);assert.equal(second.liveMetrics.btcDominanceChange,0);
-  assert.equal(second.liveMetrics.observedAt.fgi,first.liveMetrics.observedAt.fgi);
-  assert.equal(second.liveMetrics.observedAt.breadth,second.asOf);
+  assert.equal(first.agreement.knownDimensions,6);
+  assert.equal(basketCalls(h).length,1);
+  const fields=['breadth','btcTurnoverShare','btcDominanceChange'];
+  assert.deepEqual(fields.map(key=>first.liveMetrics[key]),[.1,25,-25]);
+  for(const key of fields)assert.equal(first.liveMetrics.observedAt[key],first.asOf-2,key);
+
+  repriced=true;
+  h.tick(59999);
+  const reused=await h.api.liveFactors(futures[1],'4h');
+  assert.equal(basketCalls(h).length,1);
+  for(const key of fields){
+    assert.equal(reused.liveMetrics[key],first.liveMetrics[key],key);
+    assert.equal(reused.liveMetrics.observedAt[key],first.liveMetrics.observedAt[key],key);
+  }
+
+  h.tick(1);
+  const refreshed=await h.api.liveFactors(a,'1w');
+  assert.deepEqual(basketCalls(h).map(c=>c.at),[first.asOf*1000,first.asOf*1000+60000]);
+  // BTC now accounts for 450 of 900, equal to its opening share of 200 of 400.
+  assert.deepEqual(fields.map(key=>refreshed.liveMetrics[key]),[5/6,50,0]);
+  const macro=refreshed.agreement.dimensions.find(d=>d.key==='macro');
+  assert.deepEqual([macro.status,macro.score,macro.value],['known',1,0]);
+  assert.equal(refreshed.agreement.knownDimensions,6);
+  for(const key of fields)assert.equal(refreshed.liveMetrics.observedAt[key],refreshed.asOf-2,key);
+  assert.equal(refreshed.liveMetrics.observedAt.fgi,first.liveMetrics.observedAt.fgi);
   assert.equal(h.calls.filter(({u})=>u.pathname==='/fng/').length,1);
 });
 

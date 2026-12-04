@@ -12,9 +12,15 @@ const {setTimeout:wait} = require('node:timers/promises');
 const project = path.resolve(__dirname,'..');
 const boundary = Date.UTC(2025,0,6)/1000;
 
+function ticker24h(symbol,closeTime){
+  if(symbol==='BTCUSDT')return {symbol,closeTime,volume:'2',openPrice:'100',lastPrice:'75',quoteVolume:'175',priceChangePercent:'-25'};
+  if(symbol==='ETHUSDT')return {symbol,closeTime,volume:'4',openPrice:'25',lastPrice:'87.5',quoteVolume:'225',priceChangePercent:'250'};
+  return {symbol,closeTime,volume:'1',openPrice:'12.5',lastPrice:'12.5',quoteVolume:'12.5',priceChangePercent:'0'};
+}
+
 // Installed in a fresh Chrome origin before any application code. Every market response,
 // timestamp and fill price comes from this fixture, including after a migration reload.
-function installMarketFixture(boundary){
+function installMarketFixture(boundary,ticker24h){
   const nativeDate=Date, now=()=>Number(sessionStorage.getItem('fixture-clock')||(boundary-10)*1000);
   window.Date=class extends nativeDate{
     constructor(...args){super(...(args.length?args:[now()]));}
@@ -65,7 +71,7 @@ function installMarketFixture(boundary){
       return json(rows.slice(-Number(p.get('limit')||1000)));
     }
     if(name==='24hr'){
-      const row=s=>({symbol:s,priceChangePercent:'2',quoteVolume:'1000000',volume:'1000',closeTime:now()});
+      const row=s=>ticker24h(s,now());
       return json(p.has('symbol')?row(symbol):JSON.parse(p.get('symbols')||'["BTCUSDT","ETHUSDT"]').map(row));
     }
     if(name==='bookTicker')return json({symbol,bidPrice:price*.99995,askPrice:price*1.00005,time:now()});
@@ -165,7 +171,7 @@ async function inBrowser(t,run){
     }},values);
     const click=id=>evaluate(id=>document.getElementById(id).click(),id);
     await send('Page.enable');await send('Runtime.enable');
-    await send('Page.addScriptToEvaluateOnNewDocument',{source:'('+installMarketFixture.toString()+')('+boundary+')'});
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:`(${installMarketFixture})(${boundary}, ${ticker24h})`});
     await send('Page.navigate',{url:origin+'/'});
     await waitFor(()=>document.readyState==='complete'&&!!window.PaperTrading,'trend modules');
     await click('trendOpen');
@@ -179,8 +185,8 @@ async function inBrowser(t,run){
   }
 }
 
-// The second browser suite uses the same isolated server, market transport and clock.
-module.exports={inBrowser,boundary};
+// Chrome and the isolated bridge tests use the same ticker rows.
+module.exports={inBrowser,boundary,ticker24h};
 if(require.main===module)test('offline Chrome migrates legacy preferences, backtests, opens and protects a restored paper position',async t=>{
   await inBrowser(t,async({click,evaluate,waitFor,set,send})=>{
     const asset='UM:ETHUSDT';
