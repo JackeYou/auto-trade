@@ -1,0 +1,21 @@
+tests/trend-live-bridge.test.cjs
+  s_6f7bdabcf0b9f7::t_2f57b0e6d6be07 194-212
+tests/trend-agreement.test.cjs
+  s_6f7bdabcf0b9f7::t_2f57b0e6d6be07 278-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "772b0283e082b701b67928feb0c80c9fa38f7916",
+  "prompts": {},
+  "sessions": {
+    "s_6f7bdabcf0b9f7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2402e-c645-7af2-8c70-863f6eabf890",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
