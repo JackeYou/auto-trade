@@ -1,0 +1,19 @@
+trend-bridge.js
+  s_6cf157edd81205::t_c77fdc2d081182 94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f983c7a409686410a089f8915cee1c2a4bd89a34",
+  "prompts": {},
+  "sessions": {
+    "s_6cf157edd81205": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23fcb-37c3-7853-9e28-130758e1f2e0",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
