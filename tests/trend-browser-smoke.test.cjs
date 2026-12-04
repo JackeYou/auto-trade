@@ -88,6 +88,40 @@ async function until(predicate,label,timeout=10000){
   throw Error('Timed out waiting for '+label);
 }
 
+async function stopChrome(proc){
+  if(proc?.pid&&proc.exitCode===null&&proc.signalCode===null){
+    const exit=once(proc,'exit');proc.kill('SIGTERM');await exit;
+  }
+}
+
+async function launchChrome(binary,profileRoot){
+  const failures=[];
+  for(let attempt=1;attempt<=2;attempt++){
+    const profile=path.join(profileRoot,'attempt-'+attempt);
+    const proc=spawn(binary,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking',
+      '--disable-sync','--disable-extensions','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',
+      '--user-data-dir='+profile,'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','about:blank'],
+    {stdio:['ignore','ignore','pipe']});
+    let stderr='',spawnError;
+    proc.on('error',error=>{spawnError=error;});
+    proc.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-1500);});
+    const active=path.join(profile,'DevToolsActivePort');
+    try{
+      const port=await until(()=>{
+        if(spawnError)throw spawnError;
+        if(proc.exitCode!==null||proc.signalCode!==null)throw Error('Chrome exited before DevTools: '+(proc.exitCode??proc.signalCode));
+        if(!fs.existsSync(active))return null;
+        const n=Number(fs.readFileSync(active,'utf8').split('\n')[0]);return n>0?n:null;
+      },'Chrome DevTools',20000);
+      return {proc,port};
+    }catch(error){
+      failures.push(error.message+'\n'+stderr);
+      await stopChrome(proc);
+    }
+  }
+  throw Error('Chrome failed to start in two fresh profiles\n'+failures.join('\n'));
+}
+
 async function inBrowser(t,run){
   const binary=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium','/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(p=>p&&fs.existsSync(p));
@@ -103,14 +137,10 @@ async function inBrowser(t,run){
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const origin='http://127.0.0.1:'+server.address().port,profile=fs.mkdtempSync(path.join(os.tmpdir(),'trend-offline-chrome-'));
-  const proc=spawn(binary,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking',
-    '--disable-sync','--disable-extensions','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',
-    '--user-data-dir='+profile,'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'], {stdio:'ignore'});
-  let socket,ordinal=0;
+  let proc,socket,ordinal=0;
   try{
-    const active=path.join(profile,'DevToolsActivePort');
-    await until(()=>fs.existsSync(active),'Chrome DevTools',15000);
-    const port=fs.readFileSync(active,'utf8').split('\n')[0];
+    const launched=await launchChrome(binary,profile),port=launched.port;
+    proc=launched.proc;
     const target=await (await fetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT'})).json();
     socket=new WebSocket(target.webSocketDebuggerUrl);await once(socket,'open');
     const pending=new Map();
@@ -143,7 +173,7 @@ async function inBrowser(t,run){
     await run({click,evaluate,waitFor,set,send,origin});
   }finally{
     socket?.close();
-    if(proc.exitCode===null&&proc.signalCode===null){const exit=once(proc,'exit');proc.kill('SIGTERM');await exit;}
+    await stopChrome(proc);
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
     fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:80});
   }
