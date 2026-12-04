@@ -5,9 +5,9 @@ const source=fs.readFileSync(path.join(__dirname,'../trend-scanner.js'),'utf8');
 const BASE=1700002800,BS=3600,NOW=BASE+200*BS+100;
 const definition=(symbol,quoteAsset='USDT',extra={})=>({symbol,baseAsset:symbol.replace(/USDT|USDC|USD1|USD_PERP/g,''),quoteAsset,status:'TRADING',contractType:'PERPETUAL',onboardDate:BASE*1000,...extra});
 function bars(up=true){
-  const out=Array.from({length:200},(_,i)=>{const c=up?100+i:100+Math.sin(i);return [1000*(BASE+i*BS),c-.1,c+.2,c-.2,c,100,1000*(BASE+(i+1)*BS)-1];});
+  const out=Array.from({length:200},(_,i)=>{const c=up?100+i:100+Math.sin(i);return [1000*(BASE+i*BS),c-.1,c+.2,c-.2,c,100,1000*(BASE+(i+1)*BS)-1,0,0,75];});
   // This unclosed candle must never supply a signal or enter historical samples.
-  out.push([1000*(BASE+200*BS),10000,10001,9999,10000,100000,1000*(BASE+201*BS)-1]);
+  out.push([1000*(BASE+200*BS),10000,10001,9999,10000,100000,1000*(BASE+201*BS)-1,0,0,50000]);
   return out;
 }
 function fakeEngine(calls){return {...Engine,run(input,o){
@@ -50,7 +50,7 @@ test('discovers every trading perpetual across UM and CM, including future quote
   await h.api.discover();assert.equal(h.calls.length,2,'successful discovery is cached');
 });
 test('scans entire universe, only researches closed breakouts, and never treats inverse returns as linear',async()=>{
-  const h=harness({realEngine:true}),updates=[],s=await h.api.scan(config,{onProgress:v=>updates.push(v)});
+  const h=harness({realEngine:true}),updates=[],s=await h.api.scan({...config,options:{...config.options,evidenceMode:'combined'}},{onProgress:v=>updates.push(v)});
   assert.equal(s.phase,'complete');assert.equal(s.complete,true);assert.equal(s.total,4);assert.equal(s.scanned,4);assert.equal(s.failed,0);
   const plain=s.rows.find(r=>r.asset.id==='UM:AAAUSDT'),linear=s.rows.find(r=>r.asset.id==='UM:BBBUSDC'),inverse=s.rows.find(r=>r.asset.kind==='cm'),other=s.rows.find(r=>r.asset.quote==='USD1');
   assert.equal(plain.status,'no_signal');assert.equal(plain.metrics.long.known,false);assert.equal(plain.metrics.long.expectancy,null);
@@ -89,7 +89,7 @@ test('real engine leaves insufficient historical samples blocked',async()=>{
 });
 test('paginates historical bars and funding, then reuses closed-history caches within the same candle',async()=>{
   const start=BASE-1600*BS;
-  const all=Array.from({length:1800},(_,i)=>{const c=100+i;return [(start+i*BS)*1000,c-.1,c+.2,c-.2,c,100,(start+(i+1)*BS)*1000-1];});
+  const all=Array.from({length:1800},(_,i)=>{const c=100+i;return [(start+i*BS)*1000,c-.1,c+.2,c-.2,c,100,(start+(i+1)*BS)*1000-1,0,0,75];});
   const h=harness({um:[definition('BBBUSDC','USDC',{onboardDate:start*1000})],cm:[],realEngine:true,intercept:({resource,params})=>{
     if(resource==='klines'){
       const rows=all.filter(r=>r[0]<=Number(params.get('endTime'))).slice(-Number(params.get('limit')));
@@ -123,14 +123,15 @@ test('04:00 UTC variable-cycle late settlement refreshes after 65 seconds and pr
     const data=[];
     for(let at=Math.ceil(from/(4*BS*1000))*4*BS*1000;at<=end;at+=4*BS*1000){
       if(at===close*1000&&!published)continue;
-      data.push({symbol:'BBBUSDC',fundingTime:at,fundingRate:at===older*1000?'-0.001':'0.001',markPrice:'200',
+      const rate=at===older*1000?'-.001':at===(older-4*BS)*1000?'.0001':'.001';
+      data.push({symbol:'BBBUSDC',fundingTime:at,fundingRate:rate,markPrice:'200',
         ...(at===older*1000?{availableAt:lateRelease*1000}:{})});
     }
     return {ok:true,status:200,json:async()=>data,headers:{get:()=>null}};
   };
   const localConfig={tf:'1h',count:150,options:{capital:10000,riskPerTrade:.005,fee:.0005,slip:.0002,
     fast:2,slow:3,breakout:2,atrPeriod:2,atrMultiple:3,maxExposure:1,allowLong:true,allowShort:true,
-    minSamples:1,minAgreement:.2}};
+    minSamples:1,minAgreement:.2,evidenceMode:'combined'}};
   const fixture=()=>harness({um:[asset],cm:[],intercept,realEngine:true,evidenceSnapshots});
   const warm=fixture();warm.advanceTo(close+5);
   const before=await warm.api.scan(localConfig);
@@ -158,10 +159,10 @@ test('04:00 UTC variable-cycle late settlement refreshes after 65 seconds and pr
   assert.deepEqual(plain(refreshed.rows[0].metrics.short.gates),plain(coldResult.rows[0].metrics.short.gates));
   assert.equal(refreshed.rows[0].metrics.short.canOpen,coldResult.rows[0].metrics.short.canOpen);
   assert.equal(refreshed.rows[0].metrics.long.canOpen,coldResult.rows[0].metrics.long.canOpen);
-  assert.equal(refreshed.rows[0].metrics.agreement.dimensions[3].detail.includes(' @ '+older),false,
-    'the pre-close settlement published at t+120s must not enter the t-close vote');
-  assert.equal(refreshed.rows[0].metrics.agreement.dimensions[3].detail.includes(' @ '+(older-4*BS)),true,
-    'the latest already published prior settlement must remain the leverage vote');
+  const leverage=refreshed.rows[0].metrics.agreement.dimensions.find(d=>d.key==='leverage');
+  assert.equal(leverage.status,'known');
+  assert.equal(leverage.score,1,'only the published rate at close−8h votes +1; the unpublished and boundary rates vote 0 and −1');
+  assert.match(leverage.detail,/0\.01%/,'the rate displayed is the unique latest published prior settlement');
 });
 
 test('new close refreshes cached history with an incremental request',async()=>{

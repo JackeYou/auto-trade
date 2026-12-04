@@ -22,12 +22,14 @@ function assertArithmetic(a){
   assert.equal(a.totalDimensions,6);assert.equal(a.dimensions.length,6);
   assert.deepEqual(a.dimensions.map(d=>d.key),['trend','cvd','obi','leverage','fgi','macro']);
   const sum=a.dimensions.reduce((n,d)=>n+d.score,0);
-  assert.equal(a.sumScore,sum);near(a.raw,sum/6);near(a.adjusted,a.raw*a.volatility.factor);
-  near(a.bull+a.bear+a.flat,1);near(a.bullCount+a.bearCount+a.flatCount,6);
+  const known=a.dimensions.filter(d=>d.status!=='missing').length;
+  assert.equal(a.knownDimensions,known);assert.equal(a.denominator,Math.max(known,3));
+  assert.equal(a.sumScore,sum);near(a.raw,sum/a.denominator);near(a.adjusted,a.raw*a.volatility.factor);
+  near(a.bull+a.bear+a.flat,1);assert.equal(a.bullCount+a.bearCount+a.flatCount,known);
   assert.ok(a.disclaimer.includes('不等于'));assert.ok(!a.disclaimer.includes('上涨概率 ='));
 }
 
-test('six independent dimensions produce bullish/bearish/flat agreement with a fixed six-vote denominator',()=>{
+test('six observed votes divide by six, two divide by three, and a lone vote cannot open',()=>{
   const fixtures=[
     {name:'bull',closes:Array.from({length:100},(_,i)=>100+i),taker:75,metrics:{obi:.31,oiChange:.1,fgi:25,stablecoinNetFlow:3,btcDominanceChange:-.1},funding:.0001,expected:[1,1,1,1,1,1]},
     {name:'bear',closes:Array.from({length:100},(_,i)=>300-i),taker:25,metrics:{obi:-.31,oiChange:-.1,fgi:75,stablecoinNetFlow:-3,btcDominanceChange:.51},funding:.0001,expected:[-1,-1,-1,-1,-1,-1]},
@@ -46,9 +48,11 @@ test('six independent dimensions produce bullish/bearish/flat agreement with a f
   }
   const rising=barsFor(Array.from({length:100},(_,i)=>100+i),75);
   const two=assessment(rising,{evidenceSnapshots:[],funding:[]}),one=assessment(barsFor(Array.from({length:100},(_,i)=>100+i)),{evidenceSnapshots:[],funding:[]});
-  assert.deepEqual(scores(two),[1,1,0,0,0,0]);near(two.agreement.raw,2/6);near(two.agreement.bull,2/6);
+  assert.deepEqual(scores(two),[1,1,0,0,0,0]);near(two.agreement.raw,2/3);near(two.agreement.bull,2/3);
+  assertArithmetic(two.agreement);
   assert.equal(two.agreement.knownDimensions,2);
-  assert.deepEqual(scores(one),[1,0,0,0,0,0]);near(one.agreement.raw,1/6);
+  assert.deepEqual(scores(one),[1,0,0,0,0,0]);assert.equal(one.agreement.state,'unknown');
+  for(const field of ['raw','adjusted','bull','bear','flat'])assert.equal(one.agreement[field],null,field);
   assert.equal(one.agreement.knownDimensions,1);
   for(const missing of two.agreement.dimensions.slice(2)){assert.equal(missing.status,'missing');assert.equal(missing.score,0);}
   assert.equal(one.gates.long.agreement,false,'one isolated trend vote cannot satisfy the UI default 20% floor');
@@ -214,4 +218,109 @@ test('future candles, unpublished PIT and future funding never change earlier cl
   for(const item of expired.agreement.dimensions.filter(row=>['obi','fgi','macro'].includes(row.key))){
     assert.equal(item.status,'missing','expired latest PIT data cannot fall back to an older valid snapshot');
   }
+});
+
+const metricValues={obi:.45,oiChange:.09,lsRatio:.6,fgi:20,breadth:.75,btcDominanceChange:-.2,settledRate:.0001,premiumRate:.001};
+function observed(asOf,values=metricValues){
+  const observedAt=Object.fromEntries(Object.keys(values).map(key=>[key,key==='settledRate'?asOf-1:asOf]));
+  return {assetId:ASSET,period:'1h',asOf,...values,observedAt};
+}
+function liveCase(){
+  const bars=barsFor(Array.from({length:100},(_,i)=>100+i),75),report=E.prepare(bars,options({minAgreement:0}));
+  const context=E.contextFor(report),at=context.decisionAt,sample=observed(at-1);
+  return {bars,report,at,sample,decide:liveMetrics=>E.evaluate({...context,liveMetrics},null,report.options),
+    preview:liveMetrics=>E.livePreview(bars,report.options,liveMetrics,at-1)};
+}
+
+test('trend-pit-4 shares six live votes between preview and a closed paper decision and archives the observations',()=>{
+  const {bars,report,at,sample,decide,preview}=liveCase();
+  assert.equal(E.strategyVersion,'trend-pit-4');
+  assert.equal(E.defaults.evidenceMode,'technical');
+  assert.equal(P.create({assetId:ASSET,period:'1h'},at).config.evidenceMode,'technical');
+  const closed=decide(sample),live=preview(sample);
+  assert.deepEqual(scores(closed),[1,1,1,1,1,1]);assertArithmetic(live.agreement);
+  assert.deepEqual(live.agreement,closed.agreement);
+  assert.equal(closed.strategyVersion,'trend-pit-4');assert.equal(closed.decisionSnapshot.strategyVersion,'trend-pit-4');
+  assert.deepEqual(closed.decisionSnapshot.liveMetrics,sample);assert.deepEqual(closed.evidenceIds,[]);
+  const paper=S.decide({report,options:report.options},{equity:10000},{closed:bars.at(-1),liveMetrics:sample});
+  assert.deepEqual(paper.decision.decisionSnapshot,closed.decisionSnapshot);
+  sample.obi=-.8;sample.observedAt.obi=1;
+  assert.equal(closed.decisionSnapshot.liveMetrics.obi,.45);
+  assert.equal(closed.decisionSnapshot.liveMetrics.observedAt.obi,at-1);
+});
+
+test('known neutral observations count once and conflict requires ceil(known/3) votes from each side',()=>{
+  const {at,decide}=liveCase();
+  const cases=[
+    // Trend and CVD always contribute +1 each on this fixture.
+    [{},2,2/3,false],
+    [{obi:-.5},3,1/3,false],
+    [{obi:-.5,fgi:80,lsRatio:2},4,0,true],
+    [{obi:-.5,fgi:50,lsRatio:1},4,1/4,false],
+    [{obi:-.5,fgi:80,lsRatio:2,oiChange:.1,settledRate:.0001},5,1/5,true]
+  ];
+  for(const [values,known,raw,conflict] of cases){
+    const d=decide(observed(at-1,values)),a=d.agreement;
+    assertArithmetic(a);assert.equal(a.knownDimensions,known);near(a.raw,raw);assert.equal(a.conflict,conflict);
+    if(conflict){assert.equal(a.state,'conflict');assert.equal(d.gates.long.agreement,false);assert.equal(d.gates.short.agreement,false);}
+  }
+  const {bars,report}=liveCase();
+  const cold=E.evaluate(E.contextFor(report,0),null,report.options);
+  assert.equal(cold.agreement.knownDimensions,0);assert.equal(cold.agreement.state,'unknown');
+  for(const key of ['raw','bull','bear','flat'])assert.equal(cold.agreement[key],null);
+  assert.equal(cold.gates.long.agreement,false);assert.equal(cold.gates.short.agreement,false);
+  assert.equal(E.livePreview(bars.slice(0,1),report.options,null,bars[0].time+1).agreement.state,'unknown');
+});
+
+test('asOf and identity bind every observation to its asset, interval and first available instant',()=>{
+  const {sample,at,decide,preview}=liveCase();
+  const reference=decide(null);
+  for(const patch of [{asOf:undefined},{asOf:at+1},{assetId:'UM:ETHUSDT'},{period:'4h'},{assetId:undefined},{period:undefined}]){
+    const invalid={...sample,...patch};
+    assert.deepEqual(decide(invalid).decisionSnapshot,reference.decisionSnapshot,JSON.stringify(patch));
+    assert.equal(preview(invalid).liveMetrics,null);
+  }
+});
+
+test('cached fields retain their exchange timestamps at the 15-second OBI and one-period OI/ratio boundaries',()=>{
+  const {at,decide}=liveCase();
+  const fields=[['obi','obi',15],['oiChange','leverage',BS],['lsRatio','fgi',BS],['fgi','fgi',2*86400],
+    ['breadth','macro',120],['btcDominanceChange','macro',120],['settledRate','leverage',86400]];
+  for(const [key,factor,ttl] of fields){
+    const sample=observed(at);
+    for(const [stamp,status] of [[at-ttl,'known'],[at-ttl-1,'missing'],[at+1,'missing']]){
+      sample.observedAt[key]=stamp;
+      const d=decide(sample),m=d.decisionSnapshot.liveMetrics;
+      assert.equal(d.agreement.dimensions.find(row=>row.key===factor).status,status,key+' at '+stamp);
+      assert.equal(Object.hasOwn(m,key),status==='known');
+      assert.equal(m.observedAt[key],status==='known'?stamp:undefined);
+      assert.equal(m.observedAt[key==='obi'?'fgi':'obi'],at,'other fields keep their original timestamps');
+    }
+  }
+});
+
+test('a field without its own observedAt cannot inherit a fresh sample timestamp',()=>{
+  const {at,decide}=liveCase(),sample=observed(at);
+  delete sample.observedAt.obi;
+  const d=decide(sample);
+  assert.equal(d.agreement.dimensions.find(row=>row.key==='obi').status,'missing');
+  assert.equal(d.decisionSnapshot.liveMetrics.obi,undefined);
+  assert.equal(d.agreement.knownDimensions,5);
+});
+
+test('indicative premium can vote in a preview only; later prices and a later sample cannot rewrite a closed decision',()=>{
+  const {at,bars,report,decide,preview}=liveCase(),sample=observed(at-1,{oiChange:.2,premiumRate:.001});
+  const leverage=d=>d.agreement.dimensions.find(row=>row.key==='leverage');
+  assert.equal(leverage(preview(sample)).score,-1);assert.match(leverage(preview(sample)).detail,/预估/);
+  assert.equal(leverage(decide(sample)).status,'missing');
+  const settled=observed(at-1,{oiChange:.2,settledRate:.0001,premiumRate:.001});
+  assert.equal(leverage(preview(settled)).score,1);assert.equal(leverage(decide(settled)).score,1);
+  settled.observedAt.settledRate=at;settled.asOf=at;
+  assert.equal(leverage(decide(settled)).status,'missing','a settlement printed on this close is unavailable to it');
+  const session={report,options:report.options},paper={equity:10000},closed=bars.at(-1);
+  const baseline=S.decide(session,paper,{closed}).decision;
+  const next={...closed,time:at,close:closed.close+40,high:closed.high+41,takerBuyVolume:100};
+  const future=S.decide(session,paper,{closed,bar:next,quote:{bid:1,ask:1000,time:at+5},liveMetrics:observed(at+5)});
+  assert.deepEqual(future.decision,baseline);
+  assert.equal(future.metrics.preview.close,next.close);
 });

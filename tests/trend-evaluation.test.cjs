@@ -7,9 +7,13 @@ const PaperEngine=require('../paper-engine.js');
 const assetId='UM:BTCUSDT', period='1d', barSeconds=86400, barTime=1700000000;
 const snapshot={id:'evidence-1',assetId,availableAt:barTime+3600,fundamental:'bear',event:'normal',source:'fixture'};
 function context({snapshots=[snapshot],sampleTrades=[]}={}) {
-  const bars=[{time:barTime,open:90,high:92,low:88,close:90,volume:100}];
-  const indicators={fast:[95],slow:[100],atr:[5],high:[95],low:[95],volumeRatio:[1.5]};
-  return {assetId,period,bars,indicators,index:0,decisionAt:barTime+barSeconds,
+  const bars=Array.from({length:21},(_,i)=>{
+    const close=110-i;
+    return {time:barTime+(i-20)*barSeconds,open:close+1,high:close+2,low:close-2,close,volume:100,takerBuyVolume:25};
+  });
+  const indicators=Object.fromEntries(Object.entries({fast:95,slow:100,atr:5,high:95,low:95,volumeRatio:1.5})
+    .map(([key,value])=>[key,bars.map(()=>value)]));
+  return {assetId,period,bars,indicators,index:bars.length-1,decisionAt:barTime+barSeconds,
     evidenceSnapshots:snapshots,sampleTrades,costComplete:true};
 }
 function config(overrides={}) {
@@ -68,6 +72,21 @@ test('combined probability requires same asset and published non-expired evidenc
   assert.throws(()=>TrendEngine.parseEvidenceSnapshots({schema:2,snapshots:[]}),/schema: 1/);
 });
 
+test('technical entries still require sufficient agreement, strictly positive net expectancy, strict pNet and complete costs',()=>{
+  const ctx=context({snapshots:[]}),profitable=matchedSamples(ctx);
+  const decide=(overrides={},sampleTrades=profitable,extra={})=>TrendEngine.evaluate({...ctx,...extra,sampleTrades},null,
+    config({evidenceMode:'technical',minAgreement:.2,...overrides}));
+  const open=decide();assert.equal(open.canOpen,true);assert.deepEqual(open.evidenceIds,[]);
+  for(const gate of ['agreement','probability','expectancy','cost'])assert.equal(open.gates.short[gate],true,gate);
+  const noAgreement=decide({minAgreement:1}),atThreshold=decide({minProbability:1/3});
+  const zeroE=decide({},matchedSamples(ctx,-1,[.125,.125,-.25],0));
+  const noCost=decide({},profitable,{costComplete:false});
+  assert.equal(zeroE.probability.expectancy,0);assert.ok(zeroE.probability.pNet>zeroE.minProbability);
+  for(const [decision,gate] of [[noAgreement,'agreement'],[atThreshold,'probability'],[zeroE,'expectancy'],[noCost,'cost']]){
+    assert.equal(decision.gates.short[gate],false,gate);assert.equal(decision.canOpen,false,gate);
+  }
+});
+
 test('a protective exit is retained when reverse entry evidence fails',()=>{
   const ctx=context();
   const state={side:1,stop:60,extreme:100,entryPrice:100,entryTime:barTime-barSeconds};
@@ -103,7 +122,7 @@ test('PaperEngine executes the shared snapshot once and reconciles account value
 });
 
 test('backtest and paper adapter replay the same closed-bar decision',()=>{
-  const bars=Array.from({length:12},(_,i)=>({time:barTime+i*barSeconds,open:100,high:101,low:99,close:100,volume:100}));
+  const bars=Array.from({length:12},(_,i)=>({time:barTime+i*barSeconds,open:100,high:101,low:99,close:100,volume:100,takerBuyVolume:50}));
   const options=config({fast:2,slow:3,breakout:2,atrPeriod:2,assetId,evidenceMode:'combined',evidenceSnapshots:[],startIndex:3});
   const report=TrendEngine.run(bars,options),index=3;
   const context=TrendEngine.contextFor(report,index),shared=TrendEngine.evaluate(context,null,report.options);
@@ -121,7 +140,7 @@ test('backtest and paper adapter replay the same closed-bar decision',()=>{
 });
 
 test('backtest report exposes an auditable zero-fill ledger without fabricated trades',()=>{
-  const bars=Array.from({length:12},(_,i)=>({time:barTime+i*barSeconds,open:100,high:101,low:99,close:100,volume:100}));
+  const bars=Array.from({length:12},(_,i)=>({time:barTime+i*barSeconds,open:100,high:101,low:99,close:100,volume:100,takerBuyVolume:50}));
   const report=TrendEngine.run(bars,config({fast:2,slow:3,breakout:2,atrPeriod:2,assetId:'UM:BTCUSDT',evidenceMode:'combined',evidenceSnapshots:[],startIndex:3}));
   assert.equal(report.fills.length,0);
   assert.equal(report.stats.fills,0);

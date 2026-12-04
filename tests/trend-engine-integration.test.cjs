@@ -8,14 +8,14 @@ const pattern=[100,102,105,108,111,114,117,120,123,126,129,125,121,117,113,109,1
 function syntheticBars(length=800) {
   return Array.from({length},(_,i)=>{
     const open=pattern[(i+pattern.length-1)%pattern.length],close=pattern[i%pattern.length];
-    return {time:start+i*barSeconds,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100};
+    return {time:start+i*barSeconds,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100,takerBuyVolume:close>=open?75:25};
   });
 }
 const evidence=E.parseEvidenceSnapshots({schema:1,snapshots:[{
   id:'local-neutral',assetId,availableAt:start-1,fundamental:'neutral',event:'normal',source:'synthetic-fixture'
 }]});
 const options={assetId,period:'1h',fast:2,slow:3,breakout:2,atrPeriod:2,exitConfirm:1,atrMultiple:4,
-  fee:.001,slip:.0004,minSamples:12,costComplete:true,evidenceSnapshots:evidence};
+  fee:.001,slip:.0004,minSamples:12,costComplete:true,evidenceMode:'combined',evidenceSnapshots:evidence};
 const funding=[{time:start+366*barSeconds,rate:.0002,markPrice:115}];
 const close=(a,b,tolerance=1e-8)=>assert.ok(Math.abs(a-b)<=tolerance,`${a} != ${b}`);
 

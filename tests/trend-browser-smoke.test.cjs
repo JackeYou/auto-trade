@@ -1,167 +1,226 @@
 'use strict';
-const test=require('node:test');
-const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const http=require('node:http');
-const os=require('node:os');
-const path=require('node:path');
-const {spawn}=require('node:child_process');
-const {once}=require('node:events');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {spawn} = require('node:child_process');
+const {once} = require('node:events');
+const {setTimeout:wait} = require('node:timers/promises');
 
-const project=path.resolve(__dirname,'..');
-function chromePath(){
-  const choices=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium','/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].filter(Boolean);
-  return choices.find(file=>fs.existsSync(file));
-}
-function wait(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
-async function until(predicate,label,timeout=20000){
-  const end=Date.now()+timeout;let last;
-  while(Date.now()<end){
-    try{last=await predicate();if(last)return last;}catch(_){}
-    await wait(50);
+const project = path.resolve(__dirname,'..');
+const boundary = Date.UTC(2025,0,6)/1000;
+
+// Installed in a fresh Chrome origin before any application code. Every market response,
+// timestamp and fill price comes from this fixture, including after a migration reload.
+function installMarketFixture(boundary){
+  const nativeDate=Date, now=()=>Number(sessionStorage.getItem('fixture-clock')||(boundary-10)*1000);
+  window.Date=class extends nativeDate{
+    constructor(...args){super(...(args.length?args:[now()]));}
+    static now(){return now();}
+  };
+  window.__requests=[];
+  if(!sessionStorage.getItem('fixture-seeded')){
+    localStorage.setItem('candledesk-v1:trend-system',JSON.stringify({trPeriod:'1h',trEvidenceMode:'combined'}));
+    const old={id:'retained-legacy-pit',assetId:'UM:ETHUSDT',availableAt:boundary-999*3600,
+      fundamental:'bear',event:'pause',source:'Offline historical fixture'};
+    localStorage.setItem('candledesk-v1:trend-evidence',JSON.stringify({schema:1,imported:[old],manual:[]}));
+    sessionStorage.setItem('fixture-seeded','1');
   }
-  throw Error('Timed out waiting for '+label+(last?': '+JSON.stringify(last):''));
-}
-function response(data,status=200){return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','x-test-data-source':'LOCAL SYNTHETIC FIXTURE - NO EXTERNAL MARKET DATA'}});}
-function cdp(wsUrl){
-  const ws=new WebSocket(wsUrl),pending=new Map();let id=0;
-  ws.addEventListener('message',event=>{
-    const message=JSON.parse(event.data),waiter=pending.get(message.id);
-    if(waiter){pending.delete(message.id);message.error?waiter.reject(Error(message.error.message)):waiter.resolve(message.result);}
-  });
-  const opened=new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
-  return {opened,send(method,params={}){const callId=++id;return new Promise((resolve,reject)=>{pending.set(callId,{resolve,reject});ws.send(JSON.stringify({id:callId,method,params}));});},close(){ws.close();}};
-}
-function injection({nowMs,boundary,bars,assetId}){
-  const snapshotStart=bars[0][0]/1000-1;
-  return `(()=>{
-    const NativeDate=Date;window.__FIXTURE_NOW__=${nowMs};
-    class FixtureDate extends NativeDate{constructor(...args){super(...(args.length?args:[window.__FIXTURE_NOW__]));}static now(){return window.__FIXTURE_NOW__;}}
-    window.Date=FixtureDate;
-    window.__LOCAL_FIXTURE_NOTICE__='OFFLINE CHROME TEST · deterministic synthetic candles and PIT snapshot · no exchange/account connection';
-    window.__offlineFixtureBars=${JSON.stringify(bars)};
-    window.__offlineFixtureAsset=${JSON.stringify(assetId)};
-    window.__offlineFixtureFundingFrom=${snapshotStart-86400};
-    window.__offlineFixtureBoundary=${boundary};
-    window.__offlineRequestLog=[];
-    const step=3600,periodic=8*3600,asset='BTCUSDT',barData=window.__offlineFixtureBars;
-    const currentSeconds=()=>window.__FIXTURE_NOW__/1000;
-    const latestClosed=()=>{const now=currentSeconds();let row=barData[0];for(const b of barData){if(b[0]/1000+step<=now)row=b;else break;}return row;};
-    const fundingRows=()=>{const first=Math.floor((window.__offlineFixtureFundingFrom)/periodic)*periodic;const last=Math.ceil((currentSeconds()+86400)/periodic)*periodic;const rows=[];for(let t=first;t<=last;t+=periodic)rows.push({symbol:asset,fundingTime:t*1000,fundingRate:'0.0001',markPrice:String(Number(latestClosed()[4]))});return rows;};
-    const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','x-test-data-source':'LOCAL SYNTHETIC FIXTURE - NO EXTERNAL MARKET DATA'}});
-    window.fetch=async(input,init={})=>{
-      const raw=typeof input==='string'?input:input?.url||String(input);let u;try{u=new URL(raw,location.href);}catch(_){return json({error:'invalid test URL'},400);}
-      window.__offlineRequestLog.push(u.href);
-      if(u.origin===location.origin)return json({error:'same-origin fetch not part of fixture'},404);
-      if(u.hostname==='api.coingecko.com')return json([{id:'bitcoin',market_cap:1000000000,circulating_supply:19000000,total_supply:20000000,max_supply:21000000,last_updated:new NativeDate(window.__FIXTURE_NOW__).toISOString()}]);
-      if(!u.hostname.endsWith('binance.com'))return json({error:'offline fixture blocked '+u.hostname},503);
-      const resource=u.pathname.split('/').pop(),now=currentSeconds(),last=latestClosed(),price=Number(last[4]);
-      if(resource==='exchangeInfo')return json({symbols:[{symbol:asset,baseAsset:'BTC',quoteAsset:'USDT',status:'TRADING',contractType:'PERPETUAL',contractSize:1,onboardDate:barData[0][0],marginAsset:'USDT',filters:[]}]});
-      if(resource==='time')return json({serverTime:window.__FIXTURE_NOW__});
-      if(resource==='ticker/24hr'||resource==='24hr'){const row={symbol:asset,priceChangePercent:'1.25',quoteVolume:'10000000',volume:'100000',closeTime:window.__FIXTURE_NOW__};return json(u.searchParams.has('symbol')?row:[row]);}
-      if(resource==='premiumIndex')return json({symbol:asset,lastFundingRate:'0.0001',markPrice:String(price),time:window.__FIXTURE_NOW__});
-      if(resource==='openInterest')return json({symbol:asset,openInterest:'1000'});
-      if(resource==='bookTicker')return json({symbol:asset,bidPrice:String(price*.99995),askPrice:String(price*1.00005),time:window.__FIXTURE_NOW__});
-      if(resource==='fundingRate'){const from=Number(u.searchParams.get('startTime')||0),to=Number(u.searchParams.get('endTime')||window.__FIXTURE_NOW__);return json(fundingRows().filter(row=>row.fundingTime>=from&&row.fundingTime<=to).slice(0,Number(u.searchParams.get('limit')||1000)));}
-      if(resource==='klines'){
-        const end=Number(u.searchParams.get('endTime')||Infinity),from=Number(u.searchParams.get('startTime')||0),limit=Number(u.searchParams.get('limit')||1000);
-        return json(barData.filter(row=>row[0]<=end&&row[0]>=from).slice(-limit));
-      }
-      return json({error:'unmapped offline fixture endpoint '+resource},404);
-    };
-    document.addEventListener('DOMContentLoaded',()=>{const n=document.createElement('aside');n.id='offlineFixtureNotice';n.textContent=window.__LOCAL_FIXTURE_NOTICE__;n.style.cssText='position:sticky;top:0;z-index:99999;background:#8b1e1e;color:white;padding:8px;text-align:center;font:700 13px sans-serif';document.body.prepend(n);},{once:true});
-  })();`;
+  const pattern=[100,102,105,108,111,114,117,120,123,126,129,125,121,117,113,109,105,101,97,93,89,85,81,84,87,90,93,96,98];
+  function klines(symbol,tf){
+    const step=({'1h':3600,'4h':14400,'1d':86400,'1w':604800})[tf]||3600;
+    const anchor=Math.floor(boundary/step)*step;
+    return Array.from({length:970},(_,i)=>{
+      const offset=i-950,time=(anchor+offset*step)*1000;
+      const closeIndex=(offset+7+pattern.length*100)%pattern.length;
+      const premium=symbol==='ETHUSDT'?10:0;
+      const open=pattern[(closeIndex+pattern.length-1)%pattern.length]+premium,close=pattern[closeIndex]+premium;
+      return [time,open,Math.max(open,close)+.1,Math.min(open,close)-.1,close,100,time+step*1000-1,10000,100,close>=open?75:25,0,0];
+    });
+  }
+  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
+  window.fetch=async(input,{signal}={})=>{
+    signal?.throwIfAborted();
+    const u=new URL(input.url||input,location.href),p=u.searchParams,symbol=p.get('symbol')||'BTCUSDT';
+    window.__requests.push(u.href);
+    if(u.hostname==='api.coingecko.com')return json([{id:p.get('ids'),market_cap:1e9,last_updated:new nativeDate(now()).toISOString()}]);
+    if(u.hostname==='api.alternative.me')return json({data:[{value:'20',timestamp:String(Math.floor(now()/1000)-30)}]});
+    if(!['api.binance.com','data-api.binance.vision','fapi.binance.com','dapi.binance.com'].includes(u.hostname))return json({},503);
+    const price=klines(symbol,'1h').filter(row=>row[6]<now()).at(-1)[4],name=u.pathname.split('/').at(-1);
+    if(name==='exchangeInfo'){
+      const bases=['BTC','ETH','SOL',u.hostname==='fapi.binance.com'?'1000PEPE':'PEPE'];
+      return json({symbols:bases.map(base=>({symbol:base+'USDT',baseAsset:base,quoteAsset:'USDT',status:'TRADING',contractType:'PERPETUAL'}))});
+    }
+    if(name==='time')return json({serverTime:now()});
+    if(name==='klines'){
+      const from=Number(p.get('startTime')||0),to=Math.min(Number(p.get('endTime')||Infinity),now());
+      return json(klines(symbol,p.get('interval')).filter(r=>r[0]>=from&&r[0]<=to).slice(-Number(p.get('limit')||1000)));
+    }
+    if(name==='fundingRate'){
+      const interval=8*3600000,to=Math.min(Number(p.get('endTime')||now()),now());
+      const from=Number(p.get('startTime')||to-3*interval),rows=[];
+      for(let time=Math.ceil(from/interval)*interval;time<=to;time+=interval)rows.push({symbol,fundingTime:time,fundingRate:'.0001',markPrice:String(price)});
+      return json(rows.slice(-Number(p.get('limit')||1000)));
+    }
+    if(name==='24hr'){
+      const row=s=>({symbol:s,priceChangePercent:'2',quoteVolume:'1000000',volume:'1000',closeTime:now()});
+      return json(p.has('symbol')?row(symbol):JSON.parse(p.get('symbols')||'["BTCUSDT","ETHUSDT"]').map(row));
+    }
+    if(name==='bookTicker')return json({symbol,bidPrice:price*.99995,askPrice:price*1.00005,time:now()});
+    if(name==='depth')return json({bids:[['10','3']],asks:[['11','1']],T:now()});
+    if(name==='openInterest')return json({symbol,openInterest:'110',time:now()});
+    if(name==='openInterestHist')return json([{symbol,sumOpenInterest:'100',timestamp:Number(p.get('startTime'))}]);
+    if(name==='globalLongShortAccountRatio')return json([{symbol,longShortRatio:'.6',timestamp:now()}]);
+    if(name==='premiumIndex')return json({symbol,lastFundingRate:'.0001',markPrice:String(price),time:now()});
+    return json({},404);
+  };
 }
 
-test('Chrome offline two-panel UI imports PIT, runs backtest, and records simulated fills',async t=>{
-  const binary=chromePath();if(!binary){t.skip('Chrome/Chromium not installed; set CHROME_BIN to run this offline UI check.');return;}
-  const barSeconds=3600,boundary=Math.floor(Date.now()/1000/barSeconds)*barSeconds;
-  const length=951,phase=(6-((length-2)%29)+29)%29,start=boundary-(length-1)*barSeconds,pattern=[100,102,105,108,111,114,117,120,123,126,129,125,121,117,113,109,105,101,97,93,89,85,81,84,87,90,93,96,98];
-  const bars=Array.from({length},(_,i)=>{const open=pattern[(i+phase+pattern.length-1)%pattern.length],close=pattern[(i+phase)%pattern.length],time=(start+i*barSeconds)*1000;return[time,String(open),String(Math.max(open,close)+.1),String(Math.min(open,close)-.1),String(close),'100',(time+barSeconds*1000-1), '100000','100',close>=open?'75':'25','0','0'];});
-  const initialNow=(boundary-10)*1000,assetId='UM:BTCUSDT';
-  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'market-desk-chrome-offline-'));
-  const profile=path.join(profileRoot,'profile'),snapshotFile=path.join(profileRoot,'local-pit-fixture.json');
-  fs.writeFileSync(snapshotFile,JSON.stringify({schema:1,snapshots:[{id:'chrome-offline-pit',assetId,availableAt:start-1,fundamental:'neutral',event:'normal',source:'LOCAL SYNTHETIC CHROME FIXTURE'}]}));
+async function until(predicate,label,timeout=10000){
+  const end=Date.now()+timeout;
+  while(Date.now()<end){
+    try{const result=await predicate();if(result)return result;}
+    catch(error){if(!/execution context was destroyed|cannot find context with specified id/i.test(error.message))throw error;}
+    await wait(30);
+  }
+  throw Error('Timed out waiting for '+label);
+}
+
+async function inBrowser(t,run){
+  const binary=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium','/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'].find(p=>p&&fs.existsSync(p));
+  assert.ok(binary,'Install Chrome/Chromium or set CHROME_BIN for the offline browser suite');
   const server=http.createServer((req,res)=>{
-    let file;try{file=path.resolve(project,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));}catch(_){res.writeHead(400);res.end('bad URL');return;}
-    if(!file.startsWith(project+path.sep)){res.writeHead(403);res.end('forbidden');return;}
-    fs.readFile(file,(error,data)=>{if(error){res.writeHead(404);res.end('not found');return;}const ext=path.extname(file),type={'.html':'text/html;charset=utf-8','.js':'text/javascript;charset=utf-8','.css':'text/css;charset=utf-8','.json':'application/json','.svg':'image/svg+xml'}[ext]||'application/octet-stream';res.writeHead(200,{'content-type':type,'cache-control':'no-store'});res.end(data);});
+    const name=new URL(req.url,'http://localhost').pathname.slice(1)||'index.html';
+    if(!/^[\w.-]+\.(html|css|js)$/.test(name)){res.writeHead(404).end();return;}
+    fs.readFile(path.join(project,name),(error,data)=>{
+      if(error){res.writeHead(404).end();return;}
+      const type={'.html':'text/html','.css':'text/css','.js':'text/javascript'}[path.extname(name)];
+      res.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store'}).end(data);
+    });
   });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const address=server.address(),profileArg=`--user-data-dir=${profile}`;
-  const proc=spawn(binary,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking','--disable-sync','--disable-extensions','--no-first-run','--no-default-browser-check','--remote-allow-origins=*','--remote-debugging-port=0',profileArg,'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1']);
-  let stderr='';proc.stderr.on('data',chunk=>{stderr+=chunk.toString();if(stderr.length>12000)stderr=stderr.slice(-12000);});
-  let client;
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const origin='http://127.0.0.1:'+server.address().port,profile=fs.mkdtempSync(path.join(os.tmpdir(),'trend-offline-chrome-'));
+  const proc=spawn(binary,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking',
+    '--disable-sync','--disable-extensions','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',
+    '--user-data-dir='+profile,'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'], {stdio:'ignore'});
+  let socket,ordinal=0;
   try{
     const active=path.join(profile,'DevToolsActivePort');
-    await until(()=>fs.existsSync(active),'Chrome DevTools endpoint',15000);
-    const port=Number(fs.readFileSync(active,'utf8').split('\n')[0]);
-    const targetResponse=await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'});
-    assert.equal(targetResponse.status,200,'Chrome must expose local DevTools');
-    const target=await targetResponse.json();client=cdp(target.webSocketDebuggerUrl);await client.opened;
-    await client.send('Page.enable');await client.send('Runtime.enable');await client.send('DOM.enable');
-    await client.send('Page.addScriptToEvaluateOnNewDocument',{source:injection({nowMs:initialNow,boundary,bars,assetId})});
-    await client.send('Page.navigate',{url:`http://127.0.0.1:${address.port}/index.html`});
-    const evaluate=async(expression,awaitPromise=false)=>{
-      const out=await client.send('Runtime.evaluate',{expression,awaitPromise,returnByValue:true,userGesture:true});
-      if(out.exceptionDetails)throw Error(out.exceptionDetails.text+': '+(out.exceptionDetails.exception?.description||''));
-      return out.result?.value;
-    };
-    await until(()=>evaluate(`document.readyState==='complete'&&!!document.querySelector('#trTabBacktest')`),'application page load');
-    assert.match(await evaluate(`document.querySelector('#offlineFixtureNotice')?.textContent||''`),/OFFLINE CHROME TEST/);
-    await evaluate(`document.querySelector('#trendOpen').click()`);
-    await until(()=>evaluate(`!!document.querySelector('#trendDialog')?.open`),'trend settings dialog');
-    await evaluate(`(()=>{const set=(id,value)=>{const e=document.querySelector('#'+id);e.value=String(value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};set('trAsset','${assetId}');set('trPeriod','1h');set('trCount','700');set('trMinProbability','60');set('trEvidenceMode','combined');return document.querySelector('#trAsset').value})()`);
-    assert.equal(await evaluate(`document.querySelector('#trMinProbability').value`),'60');
-    assert.equal(await evaluate(`document.querySelector('#trMinAgreement').value`),'20');
-    assert.equal(await evaluate(`window.TrendSystem.getOptions().minAgreement`),.2);
-    assert.match(await evaluate(`document.querySelector('#trAgreementFormulaText').textContent`),/一致度公式：Raw.*\/ 6/);
-    assert.equal(await evaluate(`document.querySelectorAll('#trAgreementDimensions .tr-agreement-dimension').length`),6);
-    const doc=await client.send('DOM.getDocument');
-    const fileNode=await client.send('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'#trPitFile'});
-    assert.ok(fileNode.nodeId,'PIT file input exists');
-    await client.send('DOM.setFileInputFiles',{files:[snapshotFile],nodeId:fileNode.nodeId});
-    await evaluate(`document.querySelector('#trPitFile').dispatchEvent(new Event('change',{bubbles:true}))`);
-    try{await until(()=>evaluate(`window.TrendEvidence?.getImportedCount()===1&&document.querySelector('#trPitStatus').textContent.includes('1 条')`),'actual PIT JSON import');}catch(error){const debug=await evaluate(`JSON.stringify({status:document.querySelector('#trPitStatus').textContent,count:window.TrendEvidence?.getImportedCount(),file:document.querySelector('#trPitFile').files?.[0]?.name,raw:localStorage.getItem('candledesk-v1:trend-evidence'),requests:window.__offlineRequestLog.slice(-8)})`);throw Error(error.message+'; browser state='+debug);}
-    await evaluate(`document.querySelector('#trRun').click()`);
-    try{await until(()=>evaluate(`!document.querySelector('#trReport').hidden&&document.querySelector('#trStatus').textContent.includes('回测完成')`),'backtest result',30000);}catch(error){const debug=await evaluate(`JSON.stringify({status:document.querySelector('#trStatus').textContent,reportHidden:document.querySelector('#trReport').hidden,asset:document.querySelector('#trAsset').value,inputs:window.TrendSystem?.getOptions?.(),requests:window.__offlineRequestLog.slice(-15),errors:document.querySelectorAll('.tr-error').length})`);throw Error(error.message+'; browser state='+debug);}
-    const backtest=await evaluate(`JSON.stringify({status:document.querySelector('#trStatus').textContent,params:document.querySelector('#trReportParams').textContent,metrics:document.querySelector('#trMetrics').innerText,fillRows:document.querySelectorAll('#trTrades tr').length,pit:window.TrendEvidence.getImportedCount()})`);
-    const bt=JSON.parse(backtest);assert.match(bt.params,/一致度设底 ≥ 20\.0%（非概率）/);assert.match(bt.params,/pNet 硬阈值 > 60\.0%/);assert.match(bt.params,/综合证据/);assert.match(bt.metrics,/完整往返交易/);assert.match(bt.metrics,/成交次数/);assert.ok(bt.fillRows>0,'backtest visibly reports fills');assert.equal(bt.pit,1);
-    await evaluate(`document.querySelector('#trTabPaper').click()`);
-    await until(()=>evaluate(`!document.querySelector('#trPaperPanel').hidden&&document.querySelector('#trTabPaper').getAttribute('aria-selected')==='true'`),'switch to paper panel');
-    await evaluate(`document.querySelector('#ppScope').value='single';document.querySelector('#ppStart').click()`);
-    await until(()=>evaluate(`!!window.PaperTrading?.getAccount()`),'start local simulated account',30000);
-    assert.equal(await evaluate(`window.PaperTrading.getAccount().config.asset.id`),assetId);
-    assert.equal(await evaluate(`window.PaperTrading.getAccount().config.options.minAgreement`),.2);
-    assert.match(await evaluate(`document.querySelector('#trFormulaPaperFrozen').textContent`),/一致度设底 20\.0%/);
-    for(let attempt=0;attempt<12;attempt++){
-      const now=boundary+10+attempt*5;
-      await evaluate(`window.__FIXTURE_NOW__=${now*1000};window.PaperTrading.refresh()`,true);
-      await wait(80);
-      if(await evaluate(`(window.PaperTrading.getAccount()?.account?.orders?.length||0)>0`))break;
+    await until(()=>fs.existsSync(active),'Chrome DevTools',15000);
+    const port=fs.readFileSync(active,'utf8').split('\n')[0];
+    const target=await (await fetch('http://127.0.0.1:'+port+'/json/new?about:blank',{method:'PUT'})).json();
+    socket=new WebSocket(target.webSocketDebuggerUrl);await once(socket,'open');
+    const pending=new Map();
+    socket.addEventListener('message',event=>{
+      const message=JSON.parse(event.data),pair=pending.get(message.id);
+      if(pair){pending.delete(message.id);message.error?pair.reject(Error(message.error.message)):pair.resolve(message.result);}
+    });
+    function send(method,params={}){
+      const id=++ordinal;
+      return new Promise((resolve,reject)=>{pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
     }
-    try{await until(()=>evaluate(`(window.PaperTrading.getAccount()?.account?.orders?.length||0)>0`),'first shared-decision paper fill',5000);}catch(error){const debug=await evaluate(`JSON.stringify({session:window.TrendSession.get()&&{asset:window.TrendSession.get().asset?.id,tf:window.TrendSession.get().tf,count:window.TrendSession.get().bars?.length,last:window.TrendSession.get().bars?.at(-1)?.time},account:window.PaperTrading.getAccount()?.account?.orders?.length,msg:document.querySelector('#ppMessage').textContent,requests:window.__offlineRequestLog.slice(-15),now:window.__FIXTURE_NOW__/1000,boundary:${boundary}})`);throw Error(error.message+'; browser state='+debug);}
-    const simFill=await evaluate(`(()=>{const a=window.PaperTrading.getAccount().account,o=a.orders[0];return JSON.stringify({orders:a.orders.length,position:a.position?.side,ui:document.querySelector('#ppOrderCount').textContent,source:window.__LOCAL_FIXTURE_NOTICE__,decision:o.entryDecision,fixtureRequests:window.__offlineRequestLog.map(u=>new URL(u).hostname)})})()`);
-    const sim=JSON.parse(simFill);assert.ok(sim.orders>0);assert.match(sim.source,/synthetic candles and PIT snapshot/);assert.ok(sim.decision.pNet>.6);assert.equal(sim.decision.minProbability,.6);assert.equal(sim.decision.minAgreement,.2);assert.ok(sim.decision.agreement[sim.decision.side===1?'bull':'bear']+1e-12>=.2);assert.ok(sim.decision.evidenceIds.includes('chrome-offline-pit'));assert.ok(sim.fixtureRequests.every(host=>['api.coingecko.com','fapi.binance.com','api.binance.com','dapi.binance.com','data-api.binance.vision'].includes(host)),'all fetch-based provider requests were intercepted by the local fixture.');
-    await evaluate(`document.querySelector('#ppClose').click()`);
-    await until(()=>evaluate(`window.PaperTrading.getAccount().account.orders.length>=2&&window.PaperTrading.getAccount().account.position===null`),'simulated close and persisted ledger');
-    const finalLedger=JSON.parse(await evaluate(`JSON.stringify({orders:window.PaperTrading.getAccount().account.orders.length,trades:window.PaperTrading.getAccount().account.trades.length,orderRows:document.querySelectorAll('#ppOrders tr').length,tradeRows:document.querySelectorAll('#ppTrades tr').length})`));
-    assert.equal(finalLedger.orders,2);assert.equal(finalLedger.trades,1);assert.ok(finalLedger.orderRows>=2);assert.ok(finalLedger.tradeRows>=1);
-    await evaluate(`document.querySelector('#trTabBacktest').click()`);
-    assert.equal(await evaluate(`document.querySelector('#trTabBacktest').getAttribute('aria-selected')`),'true');
-    t.diagnostic(`Offline fixture verified: backtest ${bt.status}; paper ${finalLedger.orders} fills / ${finalLedger.trades} completed roundtrip.`);
-  }catch(error){
-    if(stderr)error.message+='\nChrome stderr tail:\n'+stderr;
-    throw error;
+    async function evaluate(fn,...args){
+      const expression='('+fn.toString()+')(...'+JSON.stringify(args)+')';
+      const reply=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture:true});
+      if(reply.exceptionDetails)throw Error(reply.exceptionDetails.exception?.description||reply.exceptionDetails.text);
+      return reply.result?.value;
+    }
+    const waitFor=(fn,label,...args)=>until(()=>evaluate(fn,...args),label);
+    const set=values=>evaluate(inputs=>{for(const [id,value] of Object.entries(inputs)){
+      const el=document.getElementById(id);el.value=String(value);
+      for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
+    }},values);
+    const click=id=>evaluate(id=>document.getElementById(id).click(),id);
+    await send('Page.enable');await send('Runtime.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:'('+installMarketFixture.toString()+')('+boundary+')'});
+    await send('Page.navigate',{url:origin+'/'});
+    await waitFor(()=>document.readyState==='complete'&&!!window.PaperTrading,'trend modules');
+    await click('trendOpen');
+    await waitFor(()=>document.querySelector('#trendDialog')?.open,'trend dialog');
+    await run({click,evaluate,waitFor,set,send,origin});
   }finally{
-    client?.close();
-    if(proc.exitCode===null){const exited=once(proc,'exit');proc.kill('SIGTERM');await Promise.race([exited,wait(5000)]);}
-    await new Promise(resolve=>server.close(resolve));
-    // The profile path was freshly created by mkdtemp under the system temp directory.
-    const verified=fs.realpathSync(profileRoot),temp=fs.realpathSync(os.tmpdir());
-    if(verified.startsWith(temp+path.sep)&&path.basename(verified).startsWith('market-desk-chrome-offline-')){
-      try{fs.rmSync(verified,{recursive:true,force:true});}catch(error){if(error.code!=='ENOTEMPTY')throw error;}
-    }
+    socket?.close();
+    if(proc.exitCode===null&&proc.signalCode===null){const exit=once(proc,'exit');proc.kill('SIGTERM');await exit;}
+    server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+    fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:80});
   }
+}
+
+// The second browser suite uses the same isolated server, market transport and clock.
+module.exports={inBrowser,boundary};
+if(require.main===module)test('offline Chrome migrates legacy preferences, backtests, opens and protects a restored paper position',async t=>{
+  await inBrowser(t,async({click,evaluate,waitFor,set,send})=>{
+    const asset='UM:ETHUSDT';
+    const legacyRaw=await evaluate(()=>localStorage.getItem('candledesk-v1:trend-evidence'));
+    assert.match(legacyRaw,/retained-legacy-pit/);
+    assert.equal(await evaluate(()=>window.TrendSystem.getOptions().evidenceMode),'technical');
+    assert.equal(await evaluate(()=>window.TrendSession.config().options.evidenceMode),'technical');
+    await set({trAsset:asset,trPeriod:'1h',trCount:700,trMinProbability:60,trMaType:'ema',trFast:2,trSlow:3,trBreakout:2,trATR:4});
+    assert.equal(await evaluate(()=>window.TrendSystem.getOptions().minAgreement),.2);
+    await waitFor(id=>document.querySelector('#trFormulaViz[data-state=ready][data-asset]')?.dataset.asset===id,'initial preview',asset);
+    assert.equal(await evaluate(()=>window.TrendSystem.getReport()),null);
+    await click('trRun');
+    await waitFor(()=>!!window.TrendSystem.getReport()&&!document.querySelector('#trReport').hidden,'closed backtest');
+    const back=await evaluate(()=>{
+      const report=window.TrendSystem.getReport();
+      return {fills:report.fills.length,rows:document.querySelectorAll('#trTrades tr').length,params:trReportParams.textContent,
+        metrics:trMetrics.textContent,options:report.options.evidenceMode,snapshots:report.options.evidenceSnapshots,
+        forecast:report.current.decision.decisionSnapshot.liveMetrics,entries:report.fills.filter(f=>f.action.startsWith('open')).map(f=>f.entryDecision)};
+    });
+    assert.equal(back.options,'technical');assert.deepEqual(back.snapshots,[]);assert.equal(back.forecast,null);
+    assert.match(back.params,/60\.0%/);assert.match(back.params,/20\.0%/);
+    assert.match(back.metrics,/完整往返交易/);assert.match(back.metrics,/成交次数/);
+    assert.ok(back.entries.length&&back.fills>=back.rows&&back.rows>0);
+    for(const d of back.entries){assert.equal(d.strategyVersion,'trend-pit-4');assert.deepEqual(d.evidenceIds,[]);assert.ok(d.pNet>.6&&d.expectancy>0&&d.costComplete);}
+    await click('trTabPaper');await click('ppStart');
+    await waitFor(()=>window.PaperTrading.getAccount()?.mode==='running','new frozen paper account');
+    for(let i=0;i<12;i++){
+      await evaluate(async ms=>{sessionStorage.setItem('fixture-clock',ms);await window.PaperTrading.refresh();},(boundary+10+i*5)*1000);
+      if(await evaluate(()=>window.PaperTrading.getAccount().account.orders.length))break;
+      await wait(80);
+    }
+    const saved=await evaluate(()=>window.PaperTrading.getAccount());
+    assert.ok(saved.account.position,'a fresh post-start close must open using the shared engine: '+saved.decisionReason);
+    assert.equal(saved.account.orders.length,1);
+    const entry=saved.account.orders[0].entryDecision;
+    assert.ok(entry.pNet>.6&&entry.expectancy>0);assert.equal(entry.minProbability,.6);assert.equal(entry.minAgreement,.2);
+    assert.ok(entry.agreement[entry.side===1?'bull':'bear']+1e-12>=.2);assert.deepEqual(entry.evidenceIds,[]);
+    assert.deepEqual(await evaluate(()=>window.TrendSession.get().evidenceSnapshots),[]);
+    assert.equal(saved.config.asset.id,asset);assert.equal(saved.scope,'single');assert.equal(saved.activeAsset,true);
+    const previous=await evaluate(()=>{
+      const old=window.PaperTrading.getAccount();old.strategyVersion='trend-pit-3';old.scope='market';old.activeAsset=false;
+      old.config.options.evidenceMode=old.account.config.evidenceMode='combined';old.decisionReason='legacy decision';
+      localStorage.setItem('candledesk-v1:paper-trading',JSON.stringify(old));
+      return {id:old.id,position:old.account.position,orders:old.account.orders,balance:old.account.balance};
+    });
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor(id=>{const a=window.PaperTrading?.getAccount();
+      return document.readyState==='complete'&&a?.id===id&&a.strategyVersion==='trend-pit-4'&&a.mode==='paused'&&a.account.needsResume;
+    },'persisted account migration',previous.id);
+    await click('trendOpen');await click('trTabPaper');
+    const migrated=await evaluate(()=>window.PaperTrading.getAccount());
+    assert.notEqual(await evaluate(()=>trAsset.value),asset,'the restored account must retain ETH even when the current form selects another asset');
+    assert.equal(migrated.config.asset.id,asset);assert.equal(migrated.account.config.assetId,asset);
+    assert.equal(migrated.config.options.evidenceMode,'technical');assert.equal(migrated.account.config.evidenceMode,'technical');
+    assert.equal(migrated.scope,'single');assert.equal(migrated.activeAsset,true);assert.equal(migrated.account.needsResume,true);
+    assert.equal(migrated.mode,'paused');assert.match(migrated.decisionReason,/迁移|技术/);
+    assert.deepEqual(migrated.account.position,previous.position);assert.deepEqual(migrated.account.orders,previous.orders);
+    assert.equal(migrated.account.balance,previous.balance);
+    const stored=await evaluate(()=>JSON.parse(localStorage.getItem('candledesk-v1:paper-trading')));
+    assert.equal(stored.strategyVersion,'trend-pit-4');assert.equal(stored.scope,'single');assert.equal(stored.activeAsset,true);
+    assert.equal(stored.config.asset.id,asset);assert.equal(stored.account.config.evidenceMode,'technical');
+    assert.equal(await evaluate(()=>localStorage.getItem('candledesk-v1:trend-evidence')),legacyRaw);
+    await click('ppClose');
+    await waitFor(()=>window.PaperTrading.getAccount().account.position===null,'manual close after migration');
+    const ledger=await evaluate(()=>{
+      const a=window.PaperTrading.getAccount().account;
+      return {orders:a.orders.length,trades:a.trades.length,orderRows:ppOrders.rows.length,tradeRows:ppTrades.rows.length,equity:a.equity,balance:a.balance};
+    });
+    assert.equal(ledger.orders,2);assert.equal(ledger.trades,1);assert.equal(ledger.orderRows,2);assert.equal(ledger.tradeRows,1);assert.equal(ledger.equity,ledger.balance);
+    await click('trTabBacktest');assert.equal(await evaluate(()=>trTabBacktest.getAttribute('aria-selected')),'true');
+    t.diagnostic('Synthetic market: '+back.fills+' backtest fills, 2 paper fills, 1 completed roundtrip across account migration.');
+  });
 });

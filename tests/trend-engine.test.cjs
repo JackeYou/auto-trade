@@ -6,7 +6,7 @@ const base={fast:2,slow:3,breakout:2,atrPeriod:2,atrMultiple:2,exitConfirm:1,cap
   riskPerTrade:.01,maxExposure:1,fee:.001,slip:.001,minSamples:3,assetId:'UM:BTCUSDT',period:'1d',
   evidenceMode:'combined',minProbability:.6,costComplete:true};
 const start=1700000000,seconds=86400;
-function bars(prices) {return prices.map((close,i)=>{const open=i?prices[i-1]:close;return {time:start+i*seconds,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100+i%3};});}
+function bars(prices) {return prices.map((close,i)=>{const open=i?prices[i-1]:close;return {time:start+i*seconds,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100+i%3,takerBuyVolume:close>=open?75:25};});}
 
 test('combined mode blocks entries when PIT evidence is missing and preserves a zero ledger',()=>{
   const report=E.run(bars([100,101,102,103,102,101,100,99,98,99,100,101]),{...base,evidenceSnapshots:[],startIndex:3});

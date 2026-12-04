@@ -14,11 +14,14 @@ const START=1700002800,BS=3600,ASSET='UM:BTCUSDT';
 const PATTERN=[100,102,105,108,111,114,117,120,123,126,129,125,121,117,113,109,105,101,97,93,89,85,81,84,87,90,93,96,98];
 const plain=value=>JSON.parse(JSON.stringify(value));
 const near=(a,b,tolerance=1e-10)=>assert.ok(Math.abs(a-b)<=tolerance,`${a} != ${b}`);
-function candles(prices){return prices.map((close,i)=>{const open=prices[Math.max(0,i-1)];return {time:START+i*BS,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100};});}
-function periodic(length=800,phase=0){return Array.from({length},(_,i)=>{const open=PATTERN[(i+phase+PATTERN.length-1)%PATTERN.length],close=PATTERN[(i+phase)%PATTERN.length];return {time:START+i*BS,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100};});}
+function syntheticBar(i,open,close){
+  return {time:START+i*BS,open,close,high:Math.max(open,close)+.1,low:Math.min(open,close)-.1,volume:100,takerBuyVolume:close>=open?75:25};
+}
+function candles(prices){return prices.map((close,i)=>syntheticBar(i,prices[Math.max(0,i-1)],close));}
+function periodic(length=800,phase=0){return Array.from({length},(_,i)=>syntheticBar(i,PATTERN[(i+phase+PATTERN.length-1)%PATTERN.length],PATTERN[(i+phase)%PATTERN.length]));}
 const evidence=[{id:'formula-local-pit',assetId:ASSET,availableAt:START-1,fundamental:'neutral',event:'normal',source:'LOCAL SYNTHETIC FORMULA AUDIT'}];
 function options(extra={}){return {assetId:ASSET,period:'1h',barSeconds:BS,fast:2,slow:3,breakout:2,atrPeriod:2,exitConfirm:1,atrMultiple:4,
-  capital:10000,riskPerTrade:.005,maxExposure:1,fee:.001,slip:.0004,minSamples:12,costComplete:true,evidenceSnapshots:evidence,...extra};}
+  capital:10000,riskPerTrade:.005,maxExposure:1,fee:.001,slip:.0004,minSamples:12,costComplete:true,evidenceMode:'combined',evidenceSnapshots:evidence,...extra};}
 const fields=['maType','fast','slow','triggerType','breakout','minAgreement'];
 function checkFormula(d,bars,o){
   const f=d.formula,i=d.index;
@@ -203,7 +206,7 @@ test('formula audit: old missing formula fields retain custom periods and protec
 function scannerHarness(){
   const length=800,phase=(6-((length-1)%PATTERN.length)+PATTERN.length)%PATTERN.length,bars=periodic(length,phase);
   for(let i=length-3;i<length;i++)bars[i].high=500;
-  const rows=bars.map(b=>[b.time*1000,b.open,b.high,b.low,b.close,b.volume,(b.time+BS)*1000-1]);
+  const rows=bars.map(b=>[b.time*1000,b.open,b.high,b.low,b.close,b.volume,(b.time+BS)*1000-1,0,0,b.takerBuyVolume]);
   const asOf=START+length*BS+100,calls=[];let clock=asOf*1000;
   class Clock extends Date{static now(){return clock;}}
   const def=(symbol,quoteAsset,kind)=>({symbol,baseAsset:'BTC',quoteAsset,status:'TRADING',contractStatus:'TRADING',contractType:'PERPETUAL',onboardDate:START*1000,...(kind==='cm'?{contractSize:100}:{})});
