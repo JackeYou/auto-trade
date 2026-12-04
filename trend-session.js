@@ -22,14 +22,14 @@
     return {asset,tf:value('trPeriod')||'1d',count:number('trCount',1500),options:{capital:number('trCapital',10000),
       riskPerTrade:number('trRisk',.5)/100,fee:number('trFee',asset?.kind ? .05 : .1)/100,slip:number('trSlip',.02)/100,
       atrMultiple:number('trATR',3),maxExposure:1,allowLong:mode!=='short',allowShort:asset?.kind==='um'&&mode!=='long',
-      minSamples:12,minProbability:.6,evidenceMode:'combined',...shared,...engine().formulaOptionsFor(shared)}};
+      minSamples:12,minProbability:.6,...shared,evidenceMode:'technical',...engine().formulaOptionsFor(shared)}};
   }
 
   async function ensure(config,signal){
     const c=config??configFromForm(),asOf=Date.now()/1000,bs=seconds[c.tf];
     if(!c.asset||!bs||!Number.isInteger(c.count)||c.count<100||c.count>5000)throw Error('请先选择有效标的、周期和历史范围。');
     const api=engine(),settings=api.optionsFor({...c.options,assetId:c.asset.id,period:c.tf,barSeconds:bs});
-    const evidenceSnapshots=root.TrendEvidence?.getSnapshots()??empty;
+    const evidenceSnapshots=empty;
     const bars=await root.TrendBridge.history(c.asset,c.tf,c.count+api.warmupBars(settings),asOf,signal||new AbortController().signal);
     const context=await root.TrendBridge.context(c.asset,signal,{bars,tf:c.tf});
     const options={...settings,asOf,startIndex:Math.max(0,bars.length-c.count),
@@ -45,9 +45,8 @@
     const mode=session.options??session.report.options;
     const historyFresh=live.closed?.time===last.time&&live.closed.takerBuyVolume===last.takerBuyVolume&&
       ['open','high','low','close','volume'].every(k=>live.closed[k]===undefined||live.closed[k]===last[k]);
-    // Only the execution adapter consumes live funding and quotes. The shared
-    // estimate, stops and four questions depend on the same closed context.
-    const decision=api.evaluate({...context,equity:paper.equity},paper.position??null,mode);
+    const captured=live.liveMetrics??root.TrendBridge?.metricsForClose?.(context.assetId,context.period,decisionAt);
+    const decision=api.evaluate({...context,equity:paper.equity,liveMetrics:captured},paper.position??null,mode);
     const long=api.describeDirection(decision,'long'),short=api.describeDirection(decision,'short');
     const formula=decision.formula,preview=api.preview(context,live.bar,mode);
     const metrics={long,short,lastClosedTime:decisionAt,price:formula.close,formula,agreement:decision.agreement,minAgreement:decision.minAgreement,

@@ -6,12 +6,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const strategyVersion='trend-pit-3',normalized=Symbol('normalized trend config'),configKey=Symbol('exact strategy key');
+  const strategyVersion='trend-pit-4',normalized=Symbol('normalized trend config'),configKey=Symbol('exact strategy key');
   const periods={'1h':3600,'4h':14400,'1d':86400,'1w':604800};
   const formulaKeys=Object.freeze(['maType','fast','slow','triggerType','breakout','minAgreement']);
   const defaults=Object.freeze({capital:10000,riskPerTrade:.005,maxExposure:1,fee:.001,slip:.0005,
     maType:'ema',fast:20,slow:50,triggerType:'channel',breakout:20,atrPeriod:14,atrMultiple:3,exitConfirm:2,minSamples:12,
-    minAgreement:0,minProbability:.6,evidenceMode:'combined',startIndex:0,allowLong:true,allowShort:true});
+    minAgreement:0,minProbability:.6,evidenceMode:'technical',startIndex:0,allowLong:true,allowShort:true});
   const stableKeys=['assetId','period','barSeconds',...formulaKeys,'atrPeriod','atrMultiple','exitConfirm',
     'allowLong','allowShort','minSamples','minProbability','evidenceMode','capital','fee','slip','riskPerTrade','maxExposure'];
   const finite=x=>typeof x==='number'&&Number.isFinite(x);
@@ -297,18 +297,19 @@
     return {fast,slow,atr,high,low,roc,volumeRatio,rv,p90};
   }
 
-  const dimension=(key,label,score,status,detail)=>Object.freeze({key,label,score,status,detail});
+  const dimension=(key,label,score,status,detail,value=null)=>Object.freeze({key,label,score,status,detail,value});
+  const displayValue=n=>finite(n)?Number(n.toPrecision(6)).toString():'—';
   function priceVote(barAt,i,n,fast,slow){
-    const vote=(score,status,detail)=>dimension('trend','价格动量与趋势',score,status,detail);
-    if(i<n||!finite(fast)||!finite(slow))return vote(0,'missing','收盘均线或上涨占比窗口不足');
+    const vote=(score,status,detail,value)=>dimension('trend','价格动量与趋势',score,status,detail,value);
+    if(i<n-1||!finite(fast)||!finite(slow))return vote(0,'missing','均线或收阳占比窗口不足');
     let ups=0;
-    for(let j=i-n+1;j<=i;j++)if(barAt(j).close>barAt(j-1).close)ups++;
+    for(let j=i-n+1;j<=i;j++)if(barAt(j).close>barAt(j).open)ups++;
     const ratio=ups/n,close=barAt(i).close;
     const score=close>fast&&close>slow&&ratio>.6?1:close<fast&&close<slow&&ratio<.4?-1:0;
-    return vote(score,'known','收盘 '+close+'，快/慢线 '+fast+' / '+slow+'，上涨 '+ups+'/'+n);
+    return vote(score,'known','价格 '+displayValue(close)+'，快/慢线 '+displayValue(fast)+' / '+displayValue(slow)+'，收阳 '+ups+'/'+n,ratio);
   }
   function flowVote(barAt,i,n){
-    const vote=(score,status,detail)=>dimension('cvd','主动订单流 CVD',score,status,detail);
+    const vote=(score,status,detail,value)=>dimension('cvd','主动订单流 CVD',score,status,detail,value);
     if(i<n)return vote(0,'missing','主动量窗口尚未就绪');
     // Local cumulative differences: the arbitrary CVD baseline cancels in
     // centered OLS and in comparisons with prior extrema (including c[0]=0).
@@ -321,19 +322,57 @@
     }
     if(![c,slopeNum].every(finite))return vote(0,'missing','主动量计算超出有限范围');
     return vote(slopeNum>0&&c>priorMax?1:slopeNum<0&&c<priorMin?-1:0,'known',
-      '局部 CVD '+c+'，前低/高 '+priorMin+' / '+priorMax+'，OLS 斜率分子 '+slopeNum);
+      '净主动量 '+displayValue(c)+'，OLS 斜率 '+displayValue(12*slopeNum/(n*(n*n-1))),c);
   }
-  function leverageVote(barAt,i,oi,funding){
-    const vote=(score,status,detail)=>dimension('leverage','杠杆与仓位结构',score,status,detail);
-    if(!funding)return vote(0,'missing','近 24 小时缺少已结算费率');
-    const rate=funding.rate,extreme=.0005,mild=.00001,info='结算费率 '+rate+' @ '+funding.time;
+  function leverageVote(barAt,i,oi,funding,live){
+    const vote=(score,status,detail,value)=>dimension('leverage','杠杆与仓位结构',score,status,detail,value);
+    if(live?.derivative===null)return vote(0,'missing','现货无衍生品数据');
+    if(!funding)return vote(0,'missing','费率数据不足');
+    const rate=funding.rate,extreme=.0005,mild=.00001,info=(funding.preview?'预估费率':'结算费率')+' '+displayValue(rate*100)+'%';
+    if(live&&!finite(oi))return vote(0,'missing',info+'，缺少本周期 OI');
     if(!finite(oi))return vote(rate>=extreme?-1:rate<=-extreme?1:0,'partial',info+'；缺少 OI 变化，仅判断极端拥挤');
     const bearish=(oi>0&&rate>=extreme)||(oi<0&&i>0&&barAt(i).close<barAt(i-1).close);
     const bullish=(oi>0&&rate>=mild&&rate<extreme)||(oi<0&&rate<=-extreme);
-    return vote(bearish?-1:bullish?1:0,'known',info+'，OI 变化 '+oi);
+    return vote(bearish?-1:bullish?1:0,'known',info+'，OI 变化 '+displayValue(oi*100)+'%',oi);
+  }
+  function sentimentVote(fgi,ratio,live){
+    const vote=(score,status,detail,value)=>dimension('fgi','情绪极端逆向',score,status,detail,value);
+    const fear=finite(fgi)?(fgi<=25?1:fgi>=75?-1:0):null;
+    const crowd=positive(ratio)?(ratio>=1.5?-1:ratio<=2/3?1:0):null;
+    const detail='FGI '+displayValue(fgi)+(live?'，多空人数比 '+displayValue(ratio):'');
+    if(fear===null||(live&&crowd===null))return vote(0,'missing',detail);
+    return vote(Math.sign(fear+(crowd??0)),'known',detail,live?ratio:fgi);
+  }
+  function macroVote(metrics,live){
+    const {breadth,btcDominanceChange:delta,stablecoinNetFlow}=metrics;
+    const flow=live?breadth:stablecoinNetFlow;
+    const detail=(live?'成交额涨跌广度 '+(finite(flow)?displayValue(100*flow)+'%':'—'):'稳定币净流入 '+displayValue(flow))+
+      '，BTC 成交额占比变化 '+displayValue(delta)+' 个百分点';
+    if(!finite(flow)||!finite(delta))return dimension('macro','跨市场资金流',0,'missing',detail+(live&&finite(flow)?'，等待下一次市场采样':''));
+    return dimension('macro','跨市场资金流',flow>0&&delta<=0?1:flow<0&&delta>.5?-1:0,'known',detail,delta);
+  }
+
+  // All timestamps are Unix seconds. asOf is when the whole sample became
+  // available; individual exchange timestamps can be older, even on a cache hit.
+  function metricsAt(sample,o,at){
+    if(!record(sample)||!positive(sample.asOf)||sample.asOf>at||
+        (sample.assetId!==undefined&&sample.assetId!==o.assetId)||(sample.period!==undefined&&sample.period!==o.period))return null;
+    const observedAt={},result={asOf:sample.asOf,assetId:o.assetId,period:o.period};
+    if(sample.derivative===null||text(sample.derivative))result.derivative=sample.derivative;
+    const limits={obi:15,oiChange:o.barSeconds,lsRatio:o.barSeconds,fgi:2*86400,breadth:120,
+      btcDominanceChange:120,settledRate:86400,premiumRate:30};
+    for(const [key,maxAge] of Object.entries(limits)){
+      const stamp=sample.observedAt?.[key]??sample.asOf,v=sample[key];
+      if(!finite(v)||!positive(stamp)||stamp>sample.asOf||at-stamp>maxAge)continue;
+      if((agreementMetricRules[key]&&!agreementMetricRules[key][0](v))||(key==='lsRatio'&&v<=0)||
+          (key==='breadth'&&Math.abs(v)>1)||(key==='settledRate'&&stamp>=at))continue;
+      result[key]=v;observedAt[key]=stamp;
+    }
+    return Object.freeze({...result,observedAt:Object.freeze(observedAt)});
   }
   function readAgreement(context,o,barAt,i,fast,slow,snapshot,volatility,rows=fundingFor(o,context.funding??o.funding)){
-    const {obi,oiChange,fgi,stablecoinNetFlow:flow,btcDominanceChange:dom}=snapshot?.metrics??{};
+    const live=context.liveMetrics,metrics=live??snapshot?.metrics??{};
+    const {obi,oiChange,fgi,lsRatio}=metrics;
     const at=context.decisionAt;
     // The settlement clock is not the signal clock. Exclude the boundary print
     // and look past unpublished rows without losing an earlier observable rate.
@@ -341,29 +380,43 @@
     for(let j=firstIndex(rows,f=>f.time>=at)-1;j>=0&&at-rows[j].time<=86400;j--){
       if(rows[j].availableAt<=at){funding=rows[j];break;}
     }
+    if(finite(live?.settledRate)&&(!funding||live.observedAt.settledRate>funding.time)){
+      funding={rate:live.settledRate,time:live.observedAt.settledRate};
+    }
+    if(!funding&&context.isPreview&&finite(live?.premiumRate))funding={rate:live.premiumRate,preview:true};
     const dimensions=Object.freeze([
       priceVote(barAt,i,o.breakout,fast,slow),flowVote(barAt,i,o.breakout),
-      finite(obi)?dimension('obi','盘口挂单不平衡 OBI',obi>.3?1:obi<-.3?-1:0,'known','时点 OBI '+obi):
-        dimension('obi','盘口挂单不平衡 OBI',0,'missing','缺有效时点 OBI'),
-      leverageVote(barAt,i,oiChange,funding),
-      finite(fgi)?dimension('fgi','情绪极端逆向 FGI',fgi<=25?1:fgi>=75?-1:0,'known','时点 FGI '+fgi):
-        dimension('fgi','情绪极端逆向 FGI',0,'missing','缺有效时点 FGI'),
-      finite(flow)&&finite(dom)?dimension('macro','跨市场流动性',flow>0&&dom<=0?1:flow<0&&dom>.5?-1:0,'known',
-        '稳定币净流入 '+flow+'，BTC 主导率变化 '+dom+' 个百分点'):
-        dimension('macro','跨市场流动性',0,'missing','缺有效时点稳定币净流入或 BTC 主导率变化')
+      finite(obi)?dimension('obi','盘口深度 OBI',obi>.3?1:obi<-.3?-1:0,'known','买卖深度差 '+displayValue(obi*100)+'%',obi):
+        dimension('obi','盘口深度 OBI',0,'missing','缺少有效盘口'),
+      leverageVote(barAt,i,oiChange,funding,live),sentimentVote(fgi,lsRatio,!!live),macroVote(metrics,!!live)
     ]);
     let bullCount=0,bearCount=0,knownDimensions=0;
     for(const d of dimensions){if(d.status!=='missing')knownDimensions++;if(d.score===1)bullCount++;if(d.score===-1)bearCount++;}
-    const sumScore=bullCount-bearCount,raw=sumScore/6,adjusted=raw*volatility.factor;
-    const conflict=Math.abs(raw)<.3&&bullCount>=2&&bearCount>=2;
-    const bull=conflict?0:Math.max(0,adjusted),bear=conflict?0:Math.max(0,-adjusted),flat=1-(bull+bear);
-    return Object.freeze({totalDimensions:6,knownDimensions,bullCount,bearCount,flatCount:6-bullCount-bearCount,
-      sumScore,raw,adjusted,bull,bear,flat,conflict,state:conflict?'conflict':bull?'bull':bear?'bear':'flat',direction:bull?1:bear?-1:0,
+    const known=knownDimensions>=2,denominator=Math.max(knownDimensions,3),sumScore=bullCount-bearCount;
+    const raw=known?sumScore/denominator:null,adjusted=known?raw*volatility.factor:null;
+    const conflict=known&&Math.abs(raw)<.3&&Math.min(bullCount,bearCount)>=Math.ceil(knownDimensions/3);
+    const bull=known?(conflict?0:Math.max(0,adjusted)):null,bear=known?(conflict?0:Math.max(0,-adjusted)):null;
+    return Object.freeze({totalDimensions:6,knownDimensions,denominator,bullCount,bearCount,flatCount:knownDimensions-bullCount-bearCount,
+      sumScore,raw,adjusted,bull,bear,flat:known?1-bull-bear:null,conflict,state:!known?'unknown':conflict?'conflict':bull?'bull':bear?'bear':'flat',direction:bull?1:bear?-1:0,
       minAgreement:o.minAgreement,volatility,dimensions,disclaimer:'信号一致度衡量六维指标方向共振，不等于上涨或获利概率。'});
   }
   function passesAgreement(a,side,minAgreement){
     const strength=side===1?a?.bull:side===-1?a?.bear:null;
-    return a?.conflict===false&&finite(strength)&&strength>=0&&strength<=1&&(minAgreement===0||strength+1e-12>=minAgreement);
+    return a?.knownDimensions>=2&&a.conflict===false&&finite(strength)&&strength>=0&&strength<=1&&(minAgreement===0||strength+1e-12>=minAgreement);
+  }
+
+  function livePreview(input,config,sample,at=sample?.asOf){
+    const o=optionsFor(config);
+    if(!positive(at))throw Error('缺少实时采样时间。');
+    const bars=validateBars(input,o),i=bars.length-1,bar=bars[i],ind=indicators(bars,o);
+    if(bar.time>at||bar.time+o.barSeconds<=at)throw Error('等待当前周期的 K 线');
+    const fastValue=ind.fast[i],slowValue=ind.slow[i],trigger=readTrigger(bars,i,o,ind);
+    const liveMetrics=metricsAt(sample,o,at);
+    const agreement=readAgreement({decisionAt:at,isPreview:true,liveMetrics},o,j=>bars[j],i,fastValue,slowValue,null,
+      volatilityState(ind.rv[i],ind.p90[i]));
+    const formula=Object.freeze({...formulaOptionsFor(o),close:bar.close,fastValue,slowValue,upper:trigger.upper,lower:trigger.lower,
+      roc:trigger.value,baseClose:trigger.baseClose,atr:ind.atr[i],atrMultiple:o.atrMultiple,stopDistance:ind.atr[i]*o.atrMultiple});
+    return {assetId:o.assetId,period:o.period,asOf:at,formula,agreement,liveMetrics};
   }
 
   function preview(context,bar,inputOptions={}) {
@@ -378,7 +431,7 @@
     // External inputs are locked to the last actual close, not a future close.
     const barAt=j=>j===i?bar:bars[j],rv=realizedVolatility(barAt,i);
     const rvAt=j=>j===i?rv:ind.rv?ind.rv[j]:realizedVolatility(barAt,j);
-    const locked={...context,decisionAt:last.time+o.barSeconds};
+    const locked={...context,decisionAt:last.time+o.barSeconds,liveMetrics:metricsAt(context.liveMetrics,o,last.time+o.barSeconds)};
     const {snapshot}=evidenceAt(locked.evidenceIndex??indexEvidence(locked.evidenceSnapshots??o.evidenceSnapshots),o.assetId,locked.decisionAt);
     const agreement=readAgreement(locked,o,barAt,i,fastValue,slowValue,snapshot,volatilityState(rv,volatilityThreshold(rvAt,i)));
     return {time:bar.time,close:bar.close,volume:bar.volume,maType:o.maType,fast:o.fast,slow:o.slow,triggerType:o.triggerType,breakout:o.breakout,
@@ -600,7 +653,7 @@
       if (!stateAllows) entryReason=side===state?.side?'已有同向仓位，不重复开仓':'必须先触发原仓退出，不直接反手';
       else if (!equityAllows) entryReason='账户权益不足，不能新增仓位';
       else if (!ev.eventAllowed) entryReason='时点事件风险要求暂停新增仓位';
-      else if (!selected.gates.agreement) entryReason=agreement.conflict?'六维指标存在多空冲突（无共识），归为看平观望，不新增仓位':
+      else if (!selected.gates.agreement) entryReason=agreement.state==='unknown'?'观测维度不足两项，一致度未知，等待更多数据':agreement.conflict?'六维指标存在多空冲突（无共识），归为看平观望，不新增仓位':
         (side===1?'看涨':'看跌')+'一致度 '+(100*(side===1?agreement.bull:agreement.bear)).toFixed(1)+'% 未达到设底 '+(100*o.minAgreement).toFixed(2).replace(/\.?0+$/,'')+'%';
       else if (!ev.costComplete) entryReason='资金费等历史成本数据不完整，不能开仓';
       else if (!ev.available) entryReason=ev.missing;
@@ -634,7 +687,7 @@
     d.decisionSnapshot={decisionId:d.decisionId,time:d.time,assetId:d.assetId,period:d.period,side:focus,
       configHash:d.configHash,strategyVersion,pNet:focusProb.pNet,grossP:focusProb.grossP,n:focusProb.n,low:focusProb.low,high:focusProb.high,
       expectancy:focusProb.expectancy,minProbability:d.minProbability,evidenceMode:d.evidenceMode,evidenceIds,
-      costComplete:d.costComplete,canOpen,formula,agreement,minAgreement:o.minAgreement,reason:canOpen?entryReason:reason};
+      costComplete:d.costComplete,canOpen,formula,agreement,liveMetrics:context.liveMetrics??null,minAgreement:o.minAgreement,reason:canOpen?entryReason:reason};
     return d;
   }
 
@@ -656,7 +709,9 @@
     if (!b||!ind||!Number.isInteger(i)) throw Error('收盘决策需要有效的 K 线、指标与索引。');
     const decisionAt=context.decisionAt??b.time+o.barSeconds;
     if (!finite(decisionAt)||decisionAt!==b.time+o.barSeconds) throw Error('决策时间必须是对应的 K 线收盘时点。');
-    return evaluatePolicy(context.index===i&&context.decisionAt===decisionAt?context:{...context,index:i,decisionAt},state,o,false);
+    const sample=context.liveMetrics??o.liveMetrics;
+    const closed=context.index===i&&context.decisionAt===decisionAt?context:{...context,index:i,decisionAt};
+    return evaluatePolicy(sample?{...closed,liveMetrics:metricsAt(sample,o,decisionAt)}:closed,state,o,false);
   }
 
   const emptyFunding=Object.freeze([]),fundingScope=new WeakMap(),delayedRows=new WeakMap(),firstFundingGap=new WeakMap();
@@ -859,5 +914,5 @@
   }
 
   return Object.freeze({run,prepare,contextFor,evaluate,describeDirection,parseEvidenceSnapshots,optionsFor,formulaOptionsFor,formulaKeys,
-    strategyKey,configHashFor,warmupBars,triggerAt,technicalAt,preview,passesAgreement,defaults,ema,sma,probability,strategyVersion});
+    strategyKey,configHashFor,warmupBars,triggerAt,technicalAt,preview,livePreview,passesAgreement,defaults,ema,sma,probability,strategyVersion});
 });
