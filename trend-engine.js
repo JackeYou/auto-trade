@@ -356,14 +356,14 @@
   // All timestamps are Unix seconds. asOf is when the whole sample became
   // available; individual exchange timestamps can be older, even on a cache hit.
   function metricsAt(sample,o,at){
-    if(!record(sample)||!positive(sample.asOf)||sample.asOf>at||
-        (sample.assetId!==undefined&&sample.assetId!==o.assetId)||(sample.period!==undefined&&sample.period!==o.period))return null;
+    if(!record(sample)||!positive(sample.asOf)||sample.asOf>at||!text(sample.assetId)||
+        sample.assetId!==o.assetId||sample.period!==o.period)return null;
     const observedAt={},result={asOf:sample.asOf,assetId:o.assetId,period:o.period};
     if(sample.derivative===null||text(sample.derivative))result.derivative=sample.derivative;
     const limits={obi:15,oiChange:o.barSeconds,lsRatio:o.barSeconds,fgi:2*86400,breadth:120,
       btcDominanceChange:120,settledRate:86400,premiumRate:30};
     for(const [key,maxAge] of Object.entries(limits)){
-      const stamp=sample.observedAt?.[key]??sample.asOf,v=sample[key];
+      const stamp=sample.observedAt?.[key],v=sample[key];
       if(!finite(v)||!positive(stamp)||stamp>sample.asOf||at-stamp>maxAge)continue;
       if((agreementMetricRules[key]&&!agreementMetricRules[key][0](v))||(key==='lsRatio'&&v<=0)||
           (key==='breadth'&&Math.abs(v)>1)||(key==='settledRate'&&stamp>=at))continue;

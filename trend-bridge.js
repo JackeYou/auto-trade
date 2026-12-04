@@ -302,7 +302,7 @@
         const row=Array.isArray(rows)&&rows.find(r=>r.symbol===symbol&&secondsOf(r.timestamp)===start);
         return row?numeric(row.sumOpenInterest):null;
       }),
-      read('ls:'+period,30000,futuresData('globalLongShortAccountRatio',{period,limit:2}),rows=>{
+      read('ls',30000,futuresData('globalLongShortAccountRatio',{period:'5m',limit:2}),rows=>{
         const row=latest(rows);return row?{value:numeric(row.longShortRatio),at:secondsOf(row.timestamp)}:null;
       }),
       read('funding',60000,binanceUrl(d,'fundingRate',{limit:3}),rows=>{
