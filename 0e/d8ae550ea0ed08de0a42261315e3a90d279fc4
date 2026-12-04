@@ -1,0 +1,27 @@
+trend-live.js
+  s_6cf157edd81205::t_ccf5afae5d3e51 30-31,39,43-46
+  s_6cf157edd81205::t_6c8a1f53172343 113-114
+trend-bridge.js
+  s_6cf157edd81205::t_ccf5afae5d3e51 175-179
+  s_6cf157edd81205::t_6c8a1f53172343 199-201
+  s_6cf157edd81205::t_26ed81877ad797 152-167,169
+trend-engine.js
+  s_6cf157edd81205::t_ccf5afae5d3e51 160,175-177,277,374,387,412,416-417,419
+  s_6cf157edd81205::t_6c8a1f53172343 314,351
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0ed8ae550ea0ed08de0a42261315e3a90d279fc4",
+  "prompts": {},
+  "sessions": {
+    "s_6cf157edd81205": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23fcb-37c3-7853-9e28-130758e1f2e0",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
