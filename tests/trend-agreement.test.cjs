@@ -275,10 +275,14 @@ test('known neutral observations count once and conflict requires ceil(known/3) 
 test('asOf and identity bind every observation to its asset, interval and first available instant',()=>{
   const {sample,at,decide,preview}=liveCase();
   const reference=decide(null);
-  for(const patch of [{asOf:undefined},{asOf:at+1},{assetId:'UM:ETHUSDT'},{period:'4h'},{assetId:undefined},{period:undefined}]){
-    const invalid={...sample,...patch};
-    assert.deepEqual(decide(invalid).decisionSnapshot,reference.decisionSnapshot,JSON.stringify(patch));
-    assert.equal(preview(invalid).liveMetrics,null);
+  const cases=[['future sample',{...sample,asOf:at+1}],['wrong asset',{...sample,assetId:'UM:ETHUSDT'}],['wrong period',{...sample,period:'4h'}]];
+  for(const key of ['asOf','assetId','period']){
+    const partial={...sample};delete partial[key];
+    cases.push(['omitted '+key,partial]);
+  }
+  for(const [label,invalid] of cases){
+    assert.deepEqual(decide(invalid).decisionSnapshot,reference.decisionSnapshot,label);
+    assert.equal(preview(invalid).liveMetrics,null,label);
   }
 });
 

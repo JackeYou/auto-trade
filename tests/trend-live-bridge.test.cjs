@@ -191,3 +191,22 @@ test('an observation arriving on the far side of a close cannot enter that histo
   const publicSample=h.api.metricsForClose(a.id,'1h',cutoff+1);
   assert.equal(publicSample.asOf,cutoff+1);assert.equal(publicSample.observedAt.obi,cutoff+1);
 });
+
+test('the account ratio uses 5m data shared for 30s while OI uses each selected interval start',async t=>{
+  const h=harness(t),a=futures[0];
+  h.tick(3*3600000+15000); // Monday 03:00:05 UTC
+  const first=await h.api.liveFactors(a,'1h');
+  const weekly=await h.api.liveFactors(a,'1w');
+  const ratioCalls=()=>h.calls.filter(c=>c.u.pathname.endsWith('/globalLongShortAccountRatio'));
+  assert.equal(ratioCalls().length,1);assert.equal(ratioCalls()[0].u.searchParams.get('period'),'5m');
+  assert.equal(weekly.liveMetrics.observedAt.lsRatio,first.liveMetrics.observedAt.lsRatio);
+  h.tick(29999);
+  const fourHours=await h.api.liveFactors(a,'4h');
+  assert.equal(ratioCalls().length,1);assert.equal(fourHours.liveMetrics.observedAt.lsRatio,first.liveMetrics.observedAt.lsRatio);
+  const baselines=h.calls.filter(c=>c.u.pathname.endsWith('/openInterestHist')).map(({u})=>[u.searchParams.get('period'),+u.searchParams.get('startTime')]);
+  assert.deepEqual(baselines,[['1h',closeMs+3*3600000],['1d',closeMs],['4h',closeMs]]);
+  h.tick(1);
+  const refreshed=await h.api.liveFactors(a,'1h');
+  assert.equal(ratioCalls().length,2);assert.equal(ratioCalls()[1].u.searchParams.get('period'),'5m');
+  assert.equal(refreshed.liveMetrics.observedAt.lsRatio,first.liveMetrics.observedAt.lsRatio+30);
+});
