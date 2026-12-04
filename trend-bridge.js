@@ -161,12 +161,23 @@
       data=await request(venues.spot.rest+query,undefined,7500);
     }
     if(!Array.isArray(data.symbols))throw Error('现货目录暂不可用');
-    spotDirectory=data.symbols.filter(r=>r.status==='TRADING'&&r.quoteAsset==='USDT'&&r.isSpotTradingAllowed!==false&&r.baseAsset)
+    const assets=data.symbols.filter(r=>r.status==='TRADING'&&r.quoteAsset==='USDT'&&r.isSpotTradingAllowed!==false&&r.baseAsset)
       .map(r=>({...asset([r.symbol,r.baseAsset,r.baseAsset[0],'#47667c','#eaf0f5'],'crypto'),base:r.baseAsset,quote:r.quoteAsset}));
+    if(!assets.length)throw Error('现货目录没有可用交易对');
+    spotDirectory=assets;
     spotUpdated=Date.now();
   }
   function loadAssets(){
-    if(!loadingAssets)loadingAssets=Promise.allSettled([loadContracts('um'),loadSpots()]).then(allAssets).finally(()=>{loadingAssets=null;});
+    if(!loadingAssets)loadingAssets=Promise.allSettled([loadContracts('um'),loadSpots()]).then(([um,spot])=>{
+      const assets=allAssets(),unavailable=[];
+      if(um.status==='rejected'||directories.um.failed||!directories.um.updated)unavailable.push('um');
+      if(spot.status==='rejected')unavailable.push('spot');
+      if(unavailable.length){
+        const labels=unavailable.map(source=>source==='um'?'永续':'现货');
+        throw Object.assign(Error(labels.join('、')+'目录暂不可用，可重试'),{assets,unavailable});
+      }
+      return assets;
+    }).finally(()=>{loadingAssets=null;});
     return loadingAssets;
   }
   function derivativeFor(a){
