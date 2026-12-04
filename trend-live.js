@@ -27,7 +27,8 @@
     return el;
   }
   function formulaStrip(f,a){
-    const strip=element('div','tr-live-formula'),ma=f.maType.toUpperCase(),gap=f.fastValue-f.slowValue;
+    const strip=element('div','tr-live-formula'),ma=f.maType.toUpperCase();
+    const gap=Number.isFinite(f.fastValue)&&Number.isFinite(f.slowValue)?f.fastValue-f.slowValue:null;
     const moving=term(ma+' 均线差',signed(gap),ma+f.fast+' '+fmt(f.fastValue)+' − '+ma+f.slow+' '+fmt(f.slowValue));
     let trigger;
     if(f.triggerType==='channel'){
@@ -35,12 +36,14 @@
       const position=element('progress','tr-live-range');
       position.max=1;
       if(f.upper>f.lower)position.value=Math.max(0,Math.min(1,(f.close-f.lower)/(f.upper-f.lower)));
-      else position.value=.5;
+      else if(Number.isFinite(f.upper))position.value=.5;
       position.setAttribute('aria-label','当前价格在通道中的位置');trigger.append(position);
     }else{
       trigger=term('ROC('+f.breakout+')',pct(f.roc),'现价 '+fmt(f.close)+' ÷ 前收 '+fmt(f.baseClose)+' − 1');
-      const meter=element('meter','tr-live-range');meter.min=-.1;meter.max=.1;meter.value=f.roc??0;
-      meter.setAttribute('aria-label','ROC 动量，刻度为正负 10%');trigger.append(meter);
+      if(Number.isFinite(f.roc)){
+        const meter=element('meter','tr-live-range');meter.min=-.1;meter.max=.1;meter.value=f.roc;
+        meter.setAttribute('aria-label','ROC 动量，刻度为正负 10%');trigger.append(meter);
+      }
     }
     const floor=term('一致度设底',pct(f.minAgreement),'看涨 '+pct(a.bull)+' · 看跌 '+pct(a.bear));
     const stop=term('ATR 止损距',fmt(f.stopDistance),'ATR '+fmt(f.atr)+' × '+fmt(f.atrMultiple));
@@ -107,7 +110,8 @@
       }catch(error){
         if(!current())return;
         if(Number.isFinite(error.retryAt))delay=Math.max(delay,error.retryAt-Date.now());
-        notice('数据延迟 · '+(error.message??'行情暂不可用'),'delayed');
+        const reason=Number.isFinite(error.retryAt)?'行情接口限流':error.name==='AbortError'?'行情请求超时':error.message;
+        notice('数据延迟 · '+(reason||'行情暂不可用'),'delayed');
       }finally{
         if(current())timer=setTimeout(tick,delay);
       }

@@ -157,7 +157,7 @@
     return {snapshot,status:'available'};
   }
 
-  function validateBars(input,o) {
+  function validateBars(input,o,live=false) {
     if (!Array.isArray(input)) throw Error('需要 K 线数组。');
     const bars=input.filter(b=>o.asOf===undefined||!b||!finite(b.time)||
       (b.time+o.barSeconds<=o.asOf&&(!finite(b.closeTime)||b.closeTime<=o.asOf)));
@@ -172,8 +172,9 @@
       }
       previous=b.time;
     }
-    if (bars.length<Math.max(o.slow,o.atrPeriod,o.breakout+1)) throw Error('完整 K 线不足以计算所选指标，请增加历史范围。');
-    if (o.startIndex>=bars.length-1) throw Error('回测区间至少需要两根完整 K 线。');
+    if(live&&!bars.length)throw Error('等待当前周期的 K 线');
+    if(!live&&bars.length<Math.max(o.slow,o.atrPeriod,o.breakout+1))throw Error('完整 K 线不足以计算所选指标，请增加历史范围。');
+    if(!live&&o.startIndex>=bars.length-1)throw Error('回测区间至少需要两根完整 K 线。');
     return bars;
   }
 
@@ -273,7 +274,7 @@
     const close=bars.map(b=>b.close),fast=average(close,o.fast,o.maType),slow=average(close,o.slow,o.maType);
     const atr=Array(bars.length).fill(null),high=Array(bars.length).fill(null),low=Array(bars.length).fill(null),roc=Array(bars.length).fill(null);
     const volumeRatio=Array(bars.length).fill(null),tr=bars.map((b,i)=>i?rangeFor(b,bars[i-1]):b.high-b.low);
-    atr[o.atrPeriod-1]=mean(tr.slice(0,o.atrPeriod));
+    if(tr.length>=o.atrPeriod)atr[o.atrPeriod-1]=mean(tr.slice(0,o.atrPeriod));
     for (let i=o.atrPeriod;i<bars.length;i++) atr[i]=atrNext(atr[i-1],tr[i],o.atrPeriod);
     // Monotone queues keep the preceding-N channel linear; ROC needs only two closes.
     const highs=[],lows=[];
@@ -310,7 +311,7 @@
   }
   function flowVote(barAt,i,n){
     const vote=(score,status,detail,value)=>dimension('cvd','主动订单流 CVD',score,status,detail,value);
-    if(i<n)return vote(0,'missing','主动量窗口尚未就绪');
+    if(i<n-1)return vote(0,'missing','主动量窗口尚未就绪');
     // Local cumulative differences: the arbitrary CVD baseline cancels in
     // centered OLS and in comparisons with prior extrema (including c[0]=0).
     let c=0,priorMin=0,priorMax=0,slopeNum=0;
@@ -347,7 +348,7 @@
     const {breadth,btcDominanceChange:delta,stablecoinNetFlow}=metrics;
     const flow=live?breadth:stablecoinNetFlow;
     const detail=(live?'成交额涨跌广度 '+(finite(flow)?displayValue(100*flow)+'%':'—'):'稳定币净流入 '+displayValue(flow))+
-      '，BTC 成交额占比变化 '+displayValue(delta)+' 个百分点';
+      (live?'，BTC 成交额占比变化 ':'，BTC 主导率变化 ')+displayValue(delta)+' 个百分点';
     if(!finite(flow)||!finite(delta))return dimension('macro','跨市场资金流',0,'missing',detail+(live&&finite(flow)?'，等待下一次市场采样':''));
     return dimension('macro','跨市场资金流',flow>0&&delta<=0?1:flow<0&&delta>.5?-1:0,'known',detail,delta);
   }
@@ -370,7 +371,7 @@
     }
     return Object.freeze({...result,observedAt:Object.freeze(observedAt)});
   }
-  function readAgreement(context,o,barAt,i,fast,slow,snapshot,volatility,rows=fundingFor(o,context.funding??o.funding)){
+  function readAgreement(context,o,barAt,i,fast,slow,snapshot,volatility,rows=fundingFor(o,context.funding??o.funding),previewRate=false){
     const live=context.liveMetrics,metrics=live??snapshot?.metrics??{};
     const {obi,oiChange,fgi,lsRatio}=metrics;
     const at=context.decisionAt;
@@ -383,7 +384,7 @@
     if(finite(live?.settledRate)&&(!funding||live.observedAt.settledRate>funding.time)){
       funding={rate:live.settledRate,time:live.observedAt.settledRate};
     }
-    if(!funding&&context.isPreview&&finite(live?.premiumRate))funding={rate:live.premiumRate,preview:true};
+    if(!funding&&previewRate&&finite(live?.premiumRate))funding={rate:live.premiumRate,preview:true};
     const dimensions=Object.freeze([
       priceVote(barAt,i,o.breakout,fast,slow),flowVote(barAt,i,o.breakout),
       finite(obi)?dimension('obi','盘口深度 OBI',obi>.3?1:obi<-.3?-1:0,'known','买卖深度差 '+displayValue(obi*100)+'%',obi):
@@ -408,14 +409,14 @@
   function livePreview(input,config,sample,at=sample?.asOf){
     const o=optionsFor(config);
     if(!positive(at))throw Error('缺少实时采样时间。');
-    const bars=validateBars(input,o),i=bars.length-1,bar=bars[i],ind=indicators(bars,o);
+    const bars=validateBars(input,o,true),i=bars.length-1,bar=bars[i],ind=indicators(bars,o);
     if(bar.time>at||bar.time+o.barSeconds<=at)throw Error('等待当前周期的 K 线');
     const fastValue=ind.fast[i],slowValue=ind.slow[i],trigger=readTrigger(bars,i,o,ind);
     const liveMetrics=metricsAt(sample,o,at);
-    const agreement=readAgreement({decisionAt:at,isPreview:true,liveMetrics},o,j=>bars[j],i,fastValue,slowValue,null,
-      volatilityState(ind.rv[i],ind.p90[i]));
+    const agreement=readAgreement({decisionAt:at,liveMetrics},o,j=>bars[j],i,fastValue,slowValue,null,
+      volatilityState(ind.rv[i],ind.p90[i]),undefined,true);
     const formula=Object.freeze({...formulaOptionsFor(o),close:bar.close,fastValue,slowValue,upper:trigger.upper,lower:trigger.lower,
-      roc:trigger.value,baseClose:trigger.baseClose,atr:ind.atr[i],atrMultiple:o.atrMultiple,stopDistance:ind.atr[i]*o.atrMultiple});
+      roc:trigger.value,baseClose:trigger.baseClose,atr:ind.atr[i],atrMultiple:o.atrMultiple,stopDistance:finite(ind.atr[i])?ind.atr[i]*o.atrMultiple:null});
     return {assetId:o.assetId,period:o.period,asOf:at,formula,agreement,liveMetrics};
   }
 

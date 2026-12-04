@@ -149,20 +149,34 @@
     $('empty').hidden=true;
   }
 
-  const allAssets=()=>[...new Map([...registeredAssets.values(),...directories.um.items.values(),...watch,...catalog].filter(eligible).map(a=>[a.id,a])).values()];
-  let loadingAssets=null;
+  let spotDirectory=[],spotUpdated=0,loadingAssets=null;
+  const allAssets=()=>[...new Map([...registeredAssets.values(),...spotDirectory,...directories.um.items.values(),...watch,...catalog].filter(eligible).map(a=>[a.id,a])).values()];
+  async function loadSpots(){
+    if(spotDirectory.length&&Date.now()-spotUpdated<600000)return;
+    const query='/exchangeInfo?permissions=SPOT&symbolStatus=TRADING&showPermissionSets=false';
+    let data;
+    try{data=await request('https://api.binance.com/api/v3'+query,undefined,7500);}
+    catch(error){
+      if(error.status===429||error.status===418)throw error;
+      data=await request(venues.spot.rest+query,undefined,7500);
+    }
+    if(!Array.isArray(data.symbols))throw Error('现货目录暂不可用');
+    spotDirectory=data.symbols.filter(r=>r.status==='TRADING'&&r.quoteAsset==='USDT'&&r.isSpotTradingAllowed!==false&&r.baseAsset)
+      .map(r=>({...asset([r.symbol,r.baseAsset,r.baseAsset[0],'#47667c','#eaf0f5'],'crypto'),base:r.baseAsset,quote:r.quoteAsset}));
+    spotUpdated=Date.now();
+  }
   function loadAssets(){
-    if(!loadingAssets)loadingAssets=Promise.all([loadContracts('um'),scrUniverse('spot').then(({assets})=>{
-      for(const a of assets)registeredAssets.set(a.id,a);
-    })]).then(allAssets).finally(()=>{loadingAssets=null;});
+    if(!loadingAssets)loadingAssets=Promise.allSettled([loadContracts('um'),loadSpots()]).then(allAssets).finally(()=>{loadingAssets=null;});
     return loadingAssets;
   }
   function derivativeFor(a){
     if(a.kind==='um')return a;
     const base=a.baseAsset??baseOf(a),quote=a.quoteAsset??a.quote??'USDT';
-    const candidates=[...directories.um.items.values()].filter(c=>!c.expiry&&(c.quoteAsset??c.quote)===quote);
-    const key=c=>c.baseAsset??c.base;
-    return candidates.find(c=>key(c)===base)??candidates.find(c=>['1000'+base,'1000000'+base].includes(key(c)))??null;
+    const key=c=>c.baseAsset??c.base,settlesIn=c=>c.quoteAsset??c.quote;
+    const candidates=[...directories.um.items.values()].filter(c=>!c.expiry&&(!c.contractType||c.contractType==='PERPETUAL')&&
+      ['USDT','USDC'].includes(settlesIn(c)));
+    const find=rows=>rows.find(c=>key(c)===base)??rows.find(c=>['1000'+base,'1000000'+base].includes(key(c)));
+    return find(candidates.filter(c=>settlesIn(c)===quote))??find(candidates)??null;
   }
 
   const flights=new Map(),cache=new Map(),barCache=new Map(),samples=new Map();
@@ -182,7 +196,9 @@
       const controller=new AbortController(),listeners=new Map();
       flight={controller,listeners};
       flights.set(key,flight);
-      flight.promise=Promise.resolve().then(()=>load(controller.signal)).finally(()=>{
+      flight.promise=Promise.resolve().then(()=>{
+        controller.signal.throwIfAborted();return load(controller.signal);
+      }).finally(()=>{
         for(const [consumer,abort] of listeners)consumer?.removeEventListener('abort',abort);
         if(flights.get(key)===flight)flights.delete(key);
       });
