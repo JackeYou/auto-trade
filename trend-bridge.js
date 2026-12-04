@@ -337,6 +337,12 @@
         for(const [name,data] of [['obi',depth],['fgi',fear],['breadth',market],['btcTurnoverShare',market],['btcDominanceChange',market]]){
           if(Number.isFinite(data?.[name])){m[name]=data[name];m.observedAt[name]=data.at;}
         }
+        // A matching-engine clock can lead the browser slightly. Move the
+        // availability time forward, never backdate a field to a candle close.
+        const received=m.asOf;
+        for(const stamp of Object.values(m.observedAt)){
+          if(stamp>m.asOf&&stamp<=received+2)m.asOf=stamp;
+        }
         // Retain the final pre-close observation independently of later ticks.
         const prior=samples.get(key),start=startOfPeriod(m.asOf,tf);
         const closed=prior?.latest.asOf<=start?prior.latest:prior?.closed;
@@ -381,7 +387,7 @@
       if(Date.now()<backoffUntil)throw delayed();
       const [bars,sample]=await Promise.all([liveBars(a,tf,owned),collectMetrics(a,tf,owned)]);
       owned.throwIfAborted();
-      const result=api.livePreview(bars,config,sample,clock());
+      const result=api.livePreview(bars,config,sample,Math.max(clock(),sample.asOf));
       backoffCount=0;return result;
     });
   }
