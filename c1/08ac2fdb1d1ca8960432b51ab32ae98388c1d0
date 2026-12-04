@@ -1,0 +1,19 @@
+index.html
+  s_f90c7519e105f8::t_ba0928bffd2df1 80-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c108ac2fdb1d1ca8960432b51ab32ae98388c1d0",
+  "prompts": {},
+  "sessions": {
+    "s_f90c7519e105f8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2404d-cc88-7371-a102-3b06c4ed97f4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
