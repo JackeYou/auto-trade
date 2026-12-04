@@ -18,7 +18,7 @@
   function configFor(input={}) {
     const c={capital:10000,fee:.0005,slip:.0005,riskPerTrade:.005,atrMultiple:3,allowLong:true,allowShort:true,
       maxExposure:1,assetId:'UM:BTCUSDT',period:'1d',quoteMaxAge:MAX_QUOTE_AGE,executionWindowSeconds:MAX_EXECUTION_WINDOW,
-      minProbability:.6,evidenceMode:'combined',requireStrategySnapshot:false,...input,...engine().formulaOptionsFor(input)};
+      minProbability:.6,evidenceMode:'technical',requireStrategySnapshot:false,...input,...engine().formulaOptionsFor(input)};
     c.barSeconds=input.barSeconds??periods[c.period];
     if(!validAsset(c.assetId)||!/^([^\s:]+)(USDT|USDC)$/.test(symbolFor(c.assetId))||!periods[c.period])throw Error('模拟账户标的或周期不受支持。');
     const perpetual=c.assetId.startsWith('UM:');
