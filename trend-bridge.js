@@ -192,7 +192,7 @@
 
   const flights=new Map(),cache=new Map(),barCache=new Map(),samples=new Map();
   const basket=['BTC','ETH','BNB','SOL','XRP','ADA','DOGE','AVAX','LINK','LTC'].map(base=>base+'USDT');
-  let backoffUntil=0,backoffCount=0,marketBaseline=null;
+  let backoffUntil=0,backoffCount=0;
   const clock=()=>Date.now()/1000;
   const numeric=value=>wireNumber(value)?Number(value):null;
   const secondsOf=value=>wireNumber(value)&&Number(value)>0?Number(value)/1000:null;
@@ -270,20 +270,37 @@
   async function marketReading(signal){
     const params=new URLSearchParams({symbols:JSON.stringify(basket)});
     const rows=await liveRequest(venues.spot.rest+'/ticker/24hr?'+params,signal);
+    signal.throwIfAborted();
     if(!Array.isArray(rows))return null;
     const bySymbol=new Map(rows.map(r=>[r.symbol,r]));
-    let total=0,signed=0,asOf=Infinity;
-    for(const symbol of basket){
-      const row=bySymbol.get(symbol),volume=numeric(row?.quoteVolume),move=numeric(row?.priceChangePercent);
-      if(volume===null||volume<0||move===null)return null;
-      total+=volume;signed+=Math.sign(move)*volume;asOf=Math.min(asOf,secondsOf(row.closeTime)??clock());
+    const tickers=basket.map(symbol=>bySymbol.get(symbol));
+    let quoteTotal=0,signedQuote=0,asOf=Infinity;
+    for(const row of tickers){
+      const quote=numeric(row?.quoteVolume),move=numeric(row?.priceChangePercent);
+      if(quote===null||quote<0||move===null)return null;
+      quoteTotal+=quote;
+      signedQuote+=Math.sign(move)*quote;
+      asOf=Math.min(asOf,secondsOf(row.closeTime)??clock());
     }
-    if(!total)return null;
-    const share=100*Number(bySymbol.get('BTCUSDT').quoteVolume)/total;
-    const delta=marketBaseline&&asOf>marketBaseline.asOf&&asOf-marketBaseline.asOf<=300?share-marketBaseline.share:null;
-    signal.throwIfAborted();
-    if(!marketBaseline||asOf>marketBaseline.asOf)marketBaseline={share,asOf};
-    return {breadth:signed/total,btcTurnoverShare:share,btcDominanceChange:delta,at:asOf};
+    if(!Number.isFinite(quoteTotal)||quoteTotal<=0)return null;
+    const reading={breadth:signedQuote/quoteTotal,at:asOf};
+
+    // Reprice the same 24h base volumes at both ends of the ticker window.
+    let totalNow=0,totalOpen=0,btcNow=0,btcOpen=0;
+    for(const row of tickers){
+      const volume=numeric(row.volume),open=numeric(row.openPrice),last=numeric(row.lastPrice);
+      if(volume===null||volume<0||!(open>0)||!(last>0))return reading;
+      const valueNow=volume*last,valueOpen=volume*open;
+      totalNow+=valueNow;
+      totalOpen+=valueOpen;
+      if(row.symbol==='BTCUSDT'){
+        btcNow=valueNow;
+        btcOpen=valueOpen;
+      }
+    }
+    if(![totalNow,totalOpen].every(value=>Number.isFinite(value)&&value>0))return reading;
+    const shareNow=100*(btcNow/totalNow),shareOpen=100*(btcOpen/totalOpen);
+    return {...reading,btcTurnoverShare:shareNow,btcDominanceChange:shareNow-shareOpen};
   }
   async function fearReading(signal){
     const payload=await liveRequest('https://api.alternative.me/fng/?limit=2',signal),row=payload.data?.[0];

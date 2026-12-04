@@ -347,10 +347,10 @@
   function macroVote(metrics,live){
     const {breadth,btcDominanceChange:delta,stablecoinNetFlow}=metrics;
     const flow=live?breadth:stablecoinNetFlow;
-    const share=finite(metrics.btcTurnoverShare)?'，BTC 成交额占比 '+displayValue(metrics.btcTurnoverShare)+'%':'';
+    const share=finite(metrics.btcTurnoverShare)?'，BTC 现价折算占比 '+displayValue(metrics.btcTurnoverShare)+'%':'';
     const detail=(live?'成交额涨跌广度 '+(finite(flow)?displayValue(100*flow)+'%':'—')+share:'稳定币净流入 '+displayValue(flow))+
-      (live?'，占比变化 ':'，BTC 主导率变化 ')+displayValue(delta)+' 个百分点';
-    if(!finite(flow)||!finite(delta))return dimension('macro','跨市场资金流',0,'missing',detail+(live&&finite(flow)?'，等待下一次市场采样':''));
+      (live?'，24h 占比变化 ':'，BTC 主导率变化 ')+displayValue(delta)+' 个百分点';
+    if(!finite(flow)||!finite(delta))return dimension('macro','跨市场资金流',0,'missing',detail);
     return dimension('macro','跨市场资金流',flow>0&&delta<=0?1:flow<0&&delta>.5?-1:0,'known',detail,delta);
   }
 
