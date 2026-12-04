@@ -159,7 +159,7 @@
 
   function validateBars(input,o,live=false) {
     if (!Array.isArray(input)) throw Error('需要 K 线数组。');
-    const bars=input.filter(b=>o.asOf===undefined||!b||!finite(b.time)||
+    const bars=live?input:input.filter(b=>o.asOf===undefined||!b||!finite(b.time)||
       (b.time+o.barSeconds<=o.asOf&&(!finite(b.closeTime)||b.closeTime<=o.asOf)));
     let previous=-Infinity;
     for (const b of bars) {
@@ -347,8 +347,9 @@
   function macroVote(metrics,live){
     const {breadth,btcDominanceChange:delta,stablecoinNetFlow}=metrics;
     const flow=live?breadth:stablecoinNetFlow;
-    const detail=(live?'成交额涨跌广度 '+(finite(flow)?displayValue(100*flow)+'%':'—'):'稳定币净流入 '+displayValue(flow))+
-      (live?'，BTC 成交额占比变化 ':'，BTC 主导率变化 ')+displayValue(delta)+' 个百分点';
+    const share=finite(metrics.btcTurnoverShare)?'，BTC 成交额占比 '+displayValue(metrics.btcTurnoverShare)+'%':'';
+    const detail=(live?'成交额涨跌广度 '+(finite(flow)?displayValue(100*flow)+'%':'—')+share:'稳定币净流入 '+displayValue(flow))+
+      (live?'，占比变化 ':'，BTC 主导率变化 ')+displayValue(delta)+' 个百分点';
     if(!finite(flow)||!finite(delta))return dimension('macro','跨市场资金流',0,'missing',detail+(live&&finite(flow)?'，等待下一次市场采样':''));
     return dimension('macro','跨市场资金流',flow>0&&delta<=0?1:flow<0&&delta>.5?-1:0,'known',detail,delta);
   }
@@ -361,12 +362,12 @@
     const observedAt={},result={asOf:sample.asOf,assetId:o.assetId,period:o.period};
     if(sample.derivative===null||text(sample.derivative))result.derivative=sample.derivative;
     const limits={obi:15,oiChange:o.barSeconds,lsRatio:o.barSeconds,fgi:2*86400,breadth:120,
-      btcDominanceChange:120,settledRate:86400,premiumRate:30};
+      btcTurnoverShare:120,btcDominanceChange:120,settledRate:86400,premiumRate:30};
     for(const [key,maxAge] of Object.entries(limits)){
       const stamp=sample.observedAt?.[key],v=sample[key];
       if(!finite(v)||!positive(stamp)||stamp>sample.asOf||at-stamp>maxAge)continue;
       if((agreementMetricRules[key]&&!agreementMetricRules[key][0](v))||(key==='lsRatio'&&v<=0)||
-          (key==='breadth'&&Math.abs(v)>1)||(key==='settledRate'&&stamp>=at))continue;
+          (key==='breadth'&&Math.abs(v)>1)||(key==='btcTurnoverShare'&&(v<0||v>100))||(key==='settledRate'&&stamp>=at))continue;
       result[key]=v;observedAt[key]=stamp;
     }
     return Object.freeze({...result,observedAt:Object.freeze(observedAt)});

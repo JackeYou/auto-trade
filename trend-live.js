@@ -45,7 +45,10 @@
         meter.setAttribute('aria-label','ROC 动量，刻度为正负 10%');trigger.append(meter);
       }
     }
-    const floor=term('一致度设底',pct(f.minAgreement),'看涨 '+pct(a.bull)+' · 看跌 '+pct(a.bear));
+    const comparison=(side,strength)=>pct(strength)+(window.TrendEngine.passesAgreement(a,side,f.minAgreement)?' ≥ ':' < ')+pct(f.minAgreement);
+    const comparisonText=a.state==='unknown'?'等待至少两项观测':a.conflict?'多空投票冲突':
+      '看涨 '+comparison(1,a.bull)+' · 看跌 '+comparison(-1,a.bear);
+    const floor=term('一致度设底',pct(f.minAgreement),comparisonText);
     const stop=term('ATR 止损距',fmt(f.stopDistance),'ATR '+fmt(f.atr)+' × '+fmt(f.atrMultiple));
     strip.append(moving,trigger,floor,stop);return strip;
   }

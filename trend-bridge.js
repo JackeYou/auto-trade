@@ -272,7 +272,7 @@
     const delta=marketBaseline&&asOf>marketBaseline.asOf&&asOf-marketBaseline.asOf<=300?share-marketBaseline.share:null;
     signal.throwIfAborted();
     if(!marketBaseline||asOf>marketBaseline.asOf)marketBaseline={share,asOf};
-    return {breadth:signed/total,btcDominanceChange:delta,at:asOf};
+    return {breadth:signed/total,btcTurnoverShare:share,btcDominanceChange:delta,at:asOf};
   }
   async function fearReading(signal){
     const payload=await liveRequest('https://api.alternative.me/fng/?limit=2',signal),row=payload.data?.[0];
@@ -334,7 +334,7 @@
         if(Date.now()<backoffUntil)throw delayed();
         const [deriv,depth,fear,market]=rows.map(r=>r.status==='fulfilled'?r.value:null);
         const m={...deriv,assetId:a.id,period:tf,asOf:clock(),observedAt:{...deriv?.observedAt}};
-        for(const [name,data] of [['obi',depth],['fgi',fear],['breadth',market],['btcDominanceChange',market]]){
+        for(const [name,data] of [['obi',depth],['fgi',fear],['breadth',market],['btcTurnoverShare',market],['btcDominanceChange',market]]){
           if(Number.isFinite(data?.[name])){m[name]=data[name];m.observedAt[name]=data.at;}
         }
         // Retain the final pre-close observation independently of later ticks.
@@ -348,6 +348,18 @@
   function metricsForClose(assetId,tf,at){
     const stored=samples.get(assetId+'|'+tf);
     return [stored?.latest,stored?.closed].find(m=>m&&m.asOf<=at&&at-m.asOf<=periods[tf])??null;
+  }
+  function sampleForPaper(a,tf,signal){
+    const dialog=typeof document==='undefined'?null:document.getElementById('trendDialog');
+    if(!dialog?.open||document.hidden||signal?.aborted)return;
+    const owned=new AbortController(),abort=()=>owned.abort();
+    const visibility=()=>{if(document.hidden)abort();};
+    // The account may have a different frozen asset than the preview.
+    // They share in-flight observations, and each releases its own subscription.
+    document.addEventListener('visibilitychange',visibility,{signal:owned.signal});
+    dialog.addEventListener('close',abort,{signal:owned.signal});
+    signal?.addEventListener('abort',abort,{once:true,signal:owned.signal});
+    collectMetrics(a,tf,owned.signal).catch(()=>{}).finally(abort);
   }
   function liveBars(a,tf,signal){
     const key=a.id+'|'+tf;
@@ -384,9 +396,8 @@
     },
     live:async(a,tf,signal,{sinceFunding}={})=>{
       if(!eligible(a))throw Error('模拟盘支持 USDT 现货或 USDT / USDC U 本位永续。');
-      // Keep observing while a paper account is running, even without an open
-      // preview. Optional factor sources must never delay a protective quote.
-      if(sinceFunding!==undefined)collectMetrics(a,tf,signal).catch(()=>{});
+      // Optional factor sources must never delay a protective quote.
+      if(sinceFunding!==undefined)sampleForPaper(a,tf,signal);
       // Spot bookTicker may omit an exchange timestamp. Sample server time
       // before requesting the book, so its lower bound cannot postdate a quote.
       const server=await request(venues[a.kind??'spot'].rest+'/time',signal);
