@@ -15,11 +15,12 @@ function fakeEngine(calls){return {...Engine,run(input,o){
   const probability={known:true,n:16,grossP:.6,p:.55,avgGrossWin:.1,avgGrossLoss:.05,avgCost:.002,low:.3,high:.75,method:'fixture'};
   return {probability:{long:{...probability},short:{...probability}},indicators:{fast:Array(n).fill(200),slow:Array(n).fill(150),high:Array(n).fill(input.at(-2).high),low:Array(n).fill(input.at(-2).low),atr:Array(n).fill(2),volumeRatio:Array(n).fill(1)},current:{signals:{long:true,short:false}},trades:[],stats:{}};
 }};}
-function harness({um,cm,intercept,realEngine=false}={}){
+function harness({um,cm,intercept,realEngine=false,evidenceSnapshots=[]}={}){
   const calls=[],runs=[];let time=NOW*1000,serverTime=NOW;
   class FakeDate extends Date{static now(){return time;}}
   const fixtures={um:um??[definition('AAAUSDT'),definition('BBBUSDC','USDC'),definition('DDDUSD1','USD1'),definition('OLDUSDT','USDT',{contractType:'CURRENT_QUARTER'}),definition('HALTUSDT','USDT',{status:'BREAK'})],cm:cm??[definition('CCCUSD_PERP','USD',{status:undefined,contractStatus:'TRADING',contractSize:100})]};
   const context={Date:FakeDate,AbortController,URLSearchParams,Map,Set,console,TrendEngine:realEngine?Engine:fakeEngine(runs),
+    TrendEvidence:{getSnapshots:()=>evidenceSnapshots},
     setTimeout(fn,ms){if(ms<12000){time+=Math.max(0,ms);return setTimeout(fn,0);}return -1;},clearTimeout(id){if(id!==-1)clearTimeout(id);},
     fetch:async(url,{signal}={})=>{
       if(signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'});
@@ -108,6 +109,59 @@ test('paginates historical bars and funding, then reuses closed-history caches w
   await h.api.scan({...config,count:1500});
   assert.equal(h.calls.filter(r=>r.resource==='klines'||r.resource==='fundingRate').length,historicalCalls,'closed data is cached but current book is refreshed');
   assert.equal(h.calls.filter(r=>r.resource==='bookTicker').length,2);
+});
+
+test('04:00 UTC variable-cycle late settlement refreshes after 65 seconds and preserves unpublished availableAt',async()=>{
+  const close=BASE+197*BS,older=close-4*BS,lateRelease=close+120;
+  assert.match(new Date(close*1000).toISOString(),/T04:00:00\.000Z$/);
+  const asset=definition('BBBUSDC','USDC'),evidenceSnapshots=[{id:'cycle-pit',assetId:'UM:BBBUSDC',
+    availableAt:BASE-1,fundamental:'neutral',event:'normal',source:'offline PIT',metrics:{oiChange:.1}}];
+  let published=false;
+  const intercept=({resource,params})=>{
+    if(resource!=='fundingRate')return null;
+    const from=Number(params.get('startTime')),end=Number(params.get('endTime'));
+    const data=[];
+    for(let at=Math.ceil(from/(4*BS*1000))*4*BS*1000;at<=end;at+=4*BS*1000){
+      if(at===close*1000&&!published)continue;
+      data.push({symbol:'BBBUSDC',fundingTime:at,fundingRate:at===older*1000?'-0.001':'0.001',markPrice:'200',
+        ...(at===older*1000?{availableAt:lateRelease*1000}:{})});
+    }
+    return {ok:true,status:200,json:async()=>data,headers:{get:()=>null}};
+  };
+  const localConfig={tf:'1h',count:150,options:{capital:10000,riskPerTrade:.005,fee:.0005,slip:.0002,
+    fast:2,slow:3,breakout:2,atrPeriod:2,atrMultiple:3,maxExposure:1,allowLong:true,allowShort:true,
+    minSamples:1,minAgreement:.2}};
+  const fixture=()=>harness({um:[asset],cm:[],intercept,realEngine:true,evidenceSnapshots});
+  const warm=fixture();warm.advanceTo(close+5);
+  const before=await warm.api.scan(localConfig);
+  assert.equal(before.failed,0);assert.equal(before.rows[0].signalTime,close);
+  const first=warm.api.getSession('UM:BBBUSDC',localConfig);
+  assert.ok(first?.context.fundingComplete,'4-hour settlement history must cover the research interval');
+  assert.equal(first.context.funding.find(f=>f.time===older)?.availableAt,lateRelease);
+  assert.ok(!first.context.funding.some(f=>f.time===close));
+  const fundingCalls=warm.calls.filter(c=>c.resource==='fundingRate').length;
+  published=true;warm.advanceTo(close+65);
+  const refreshed=await warm.api.scan(localConfig),warmSession=warm.api.getSession('UM:BBBUSDC',localConfig);
+  assert.equal(refreshed.failed,0);
+  assert.ok(warm.calls.filter(c=>c.resource==='fundingRate').length>fundingCalls,
+    't+65s is beyond the 30s TTL and must refetch even though 04:00 is not an 8-hour boundary');
+  assert.ok(warmSession.context.funding.some(f=>f.time===close),'the late 04:00 print was fetched');
+  assert.equal(warmSession.context.funding.find(f=>f.time===older)?.availableAt,lateRelease);
+  const cold=fixture();cold.advanceTo(close+65);
+  const coldResult=await cold.api.scan(localConfig),coldSession=cold.api.getSession('UM:BBBUSDC',localConfig);
+  assert.equal(coldResult.failed,0);assert.ok(coldSession);
+  const plain=x=>JSON.parse(JSON.stringify(x));
+  assert.deepEqual(plain(warmSession.context.funding),plain(coldSession.context.funding),
+    'warm and cold scans must agree on every settlement and publication timestamp');
+  assert.deepEqual(plain(refreshed.rows[0].metrics.agreement),plain(coldResult.rows[0].metrics.agreement));
+  assert.deepEqual(plain(refreshed.rows[0].metrics.long.gates),plain(coldResult.rows[0].metrics.long.gates));
+  assert.deepEqual(plain(refreshed.rows[0].metrics.short.gates),plain(coldResult.rows[0].metrics.short.gates));
+  assert.equal(refreshed.rows[0].metrics.short.canOpen,coldResult.rows[0].metrics.short.canOpen);
+  assert.equal(refreshed.rows[0].metrics.long.canOpen,coldResult.rows[0].metrics.long.canOpen);
+  assert.equal(refreshed.rows[0].metrics.agreement.dimensions[3].detail.includes(' @ '+older),false,
+    'the pre-close settlement published at t+120s must not enter the t-close vote');
+  assert.equal(refreshed.rows[0].metrics.agreement.dimensions[3].detail.includes(' @ '+(older-4*BS)),true,
+    'the latest already published prior settlement must remain the leverage vote');
 });
 
 test('new close refreshes cached history with an incremental request',async()=>{

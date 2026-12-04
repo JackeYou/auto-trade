@@ -78,7 +78,7 @@ test('Chrome offline two-panel UI imports PIT, runs backtest, and records simula
   const binary=chromePath();if(!binary){t.skip('Chrome/Chromium not installed; set CHROME_BIN to run this offline UI check.');return;}
   const barSeconds=3600,boundary=Math.floor(Date.now()/1000/barSeconds)*barSeconds;
   const length=951,phase=(6-((length-2)%29)+29)%29,start=boundary-(length-1)*barSeconds,pattern=[100,102,105,108,111,114,117,120,123,126,129,125,121,117,113,109,105,101,97,93,89,85,81,84,87,90,93,96,98];
-  const bars=Array.from({length},(_,i)=>{const open=pattern[(i+phase+pattern.length-1)%pattern.length],close=pattern[(i+phase)%pattern.length],time=(start+i*barSeconds)*1000;return[time,String(open),String(Math.max(open,close)+.1),String(Math.min(open,close)-.1),String(close),'100',(time+barSeconds*1000-1), '100000','100','0','0','0'];});
+  const bars=Array.from({length},(_,i)=>{const open=pattern[(i+phase+pattern.length-1)%pattern.length],close=pattern[(i+phase)%pattern.length],time=(start+i*barSeconds)*1000;return[time,String(open),String(Math.max(open,close)+.1),String(Math.min(open,close)-.1),String(close),'100',(time+barSeconds*1000-1), '100000','100',close>=open?'75':'25','0','0'];});
   const initialNow=(boundary-10)*1000,assetId='UM:BTCUSDT';
   const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'market-desk-chrome-offline-'));
   const profile=path.join(profileRoot,'profile'),snapshotFile=path.join(profileRoot,'local-pit-fixture.json');
@@ -114,6 +114,10 @@ test('Chrome offline two-panel UI imports PIT, runs backtest, and records simula
     await until(()=>evaluate(`!!document.querySelector('#trendDialog')?.open`),'trend settings dialog');
     await evaluate(`(()=>{const set=(id,value)=>{const e=document.querySelector('#'+id);e.value=String(value);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};set('trAsset','${assetId}');set('trPeriod','1h');set('trCount','700');set('trMinProbability','60');set('trEvidenceMode','combined');return document.querySelector('#trAsset').value})()`);
     assert.equal(await evaluate(`document.querySelector('#trMinProbability').value`),'60');
+    assert.equal(await evaluate(`document.querySelector('#trMinAgreement').value`),'20');
+    assert.equal(await evaluate(`window.TrendSystem.getOptions().minAgreement`),.2);
+    assert.match(await evaluate(`document.querySelector('#trAgreementFormulaText').textContent`),/一致度公式：Raw.*\/ 6/);
+    assert.equal(await evaluate(`document.querySelectorAll('#trAgreementDimensions .tr-agreement-dimension').length`),6);
     const doc=await client.send('DOM.getDocument');
     const fileNode=await client.send('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'#trPitFile'});
     assert.ok(fileNode.nodeId,'PIT file input exists');
@@ -123,12 +127,14 @@ test('Chrome offline two-panel UI imports PIT, runs backtest, and records simula
     await evaluate(`document.querySelector('#trRun').click()`);
     try{await until(()=>evaluate(`!document.querySelector('#trReport').hidden&&document.querySelector('#trStatus').textContent.includes('回测完成')`),'backtest result',30000);}catch(error){const debug=await evaluate(`JSON.stringify({status:document.querySelector('#trStatus').textContent,reportHidden:document.querySelector('#trReport').hidden,asset:document.querySelector('#trAsset').value,inputs:window.TrendSystem?.getOptions?.(),requests:window.__offlineRequestLog.slice(-15),errors:document.querySelectorAll('.tr-error').length})`);throw Error(error.message+'; browser state='+debug);}
     const backtest=await evaluate(`JSON.stringify({status:document.querySelector('#trStatus').textContent,params:document.querySelector('#trReportParams').textContent,metrics:document.querySelector('#trMetrics').innerText,fillRows:document.querySelectorAll('#trTrades tr').length,pit:window.TrendEvidence.getImportedCount()})`);
-    const bt=JSON.parse(backtest);assert.match(bt.params,/pNet 硬阈值 > 60\.0%/);assert.match(bt.params,/综合证据/);assert.match(bt.metrics,/完整往返交易/);assert.match(bt.metrics,/成交次数/);assert.ok(bt.fillRows>0,'backtest visibly reports fills');assert.equal(bt.pit,1);
+    const bt=JSON.parse(backtest);assert.match(bt.params,/一致度设底 ≥ 20\.0%（非概率）/);assert.match(bt.params,/pNet 硬阈值 > 60\.0%/);assert.match(bt.params,/综合证据/);assert.match(bt.metrics,/完整往返交易/);assert.match(bt.metrics,/成交次数/);assert.ok(bt.fillRows>0,'backtest visibly reports fills');assert.equal(bt.pit,1);
     await evaluate(`document.querySelector('#trTabPaper').click()`);
     await until(()=>evaluate(`!document.querySelector('#trPaperPanel').hidden&&document.querySelector('#trTabPaper').getAttribute('aria-selected')==='true'`),'switch to paper panel');
     await evaluate(`document.querySelector('#ppScope').value='single';document.querySelector('#ppStart').click()`);
     await until(()=>evaluate(`!!window.PaperTrading?.getAccount()`),'start local simulated account',30000);
     assert.equal(await evaluate(`window.PaperTrading.getAccount().config.asset.id`),assetId);
+    assert.equal(await evaluate(`window.PaperTrading.getAccount().config.options.minAgreement`),.2);
+    assert.match(await evaluate(`document.querySelector('#trFormulaPaperFrozen').textContent`),/一致度设底 20\.0%/);
     for(let attempt=0;attempt<12;attempt++){
       const now=boundary+10+attempt*5;
       await evaluate(`window.__FIXTURE_NOW__=${now*1000};window.PaperTrading.refresh()`,true);
@@ -137,7 +143,7 @@ test('Chrome offline two-panel UI imports PIT, runs backtest, and records simula
     }
     try{await until(()=>evaluate(`(window.PaperTrading.getAccount()?.account?.orders?.length||0)>0`),'first shared-decision paper fill',5000);}catch(error){const debug=await evaluate(`JSON.stringify({session:window.TrendSession.get()&&{asset:window.TrendSession.get().asset?.id,tf:window.TrendSession.get().tf,count:window.TrendSession.get().bars?.length,last:window.TrendSession.get().bars?.at(-1)?.time},account:window.PaperTrading.getAccount()?.account?.orders?.length,msg:document.querySelector('#ppMessage').textContent,requests:window.__offlineRequestLog.slice(-15),now:window.__FIXTURE_NOW__/1000,boundary:${boundary}})`);throw Error(error.message+'; browser state='+debug);}
     const simFill=await evaluate(`(()=>{const a=window.PaperTrading.getAccount().account,o=a.orders[0];return JSON.stringify({orders:a.orders.length,position:a.position?.side,ui:document.querySelector('#ppOrderCount').textContent,source:window.__LOCAL_FIXTURE_NOTICE__,decision:o.entryDecision,fixtureRequests:window.__offlineRequestLog.map(u=>new URL(u).hostname)})})()`);
-    const sim=JSON.parse(simFill);assert.ok(sim.orders>0);assert.match(sim.source,/synthetic candles and PIT snapshot/);assert.ok(sim.decision.pNet>.6);assert.equal(sim.decision.minProbability,.6);assert.ok(sim.decision.evidenceIds.includes('chrome-offline-pit'));assert.ok(sim.fixtureRequests.every(host=>['api.coingecko.com','fapi.binance.com','api.binance.com','dapi.binance.com','data-api.binance.vision'].includes(host)),'all fetch-based provider requests were intercepted by the local fixture.');
+    const sim=JSON.parse(simFill);assert.ok(sim.orders>0);assert.match(sim.source,/synthetic candles and PIT snapshot/);assert.ok(sim.decision.pNet>.6);assert.equal(sim.decision.minProbability,.6);assert.equal(sim.decision.minAgreement,.2);assert.ok(sim.decision.agreement[sim.decision.side===1?'bull':'bear']+1e-12>=.2);assert.ok(sim.decision.evidenceIds.includes('chrome-offline-pit'));assert.ok(sim.fixtureRequests.every(host=>['api.coingecko.com','fapi.binance.com','api.binance.com','dapi.binance.com','data-api.binance.vision'].includes(host)),'all fetch-based provider requests were intercepted by the local fixture.');
     await evaluate(`document.querySelector('#ppClose').click()`);
     await until(()=>evaluate(`window.PaperTrading.getAccount().account.orders.length>=2&&window.PaperTrading.getAccount().account.position===null`),'simulated close and persisted ledger');
     const finalLedger=JSON.parse(await evaluate(`JSON.stringify({orders:window.PaperTrading.getAccount().account.orders.length,trades:window.PaperTrading.getAccount().account.trades.length,orderRows:document.querySelectorAll('#ppOrders tr').length,tradeRows:document.querySelectorAll('#ppTrades tr').length})`));

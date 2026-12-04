@@ -19,7 +19,7 @@ function periodic(length=800,phase=0){return Array.from({length},(_,i)=>{const o
 const evidence=[{id:'formula-local-pit',assetId:ASSET,availableAt:START-1,fundamental:'neutral',event:'normal',source:'LOCAL SYNTHETIC FORMULA AUDIT'}];
 function options(extra={}){return {assetId:ASSET,period:'1h',barSeconds:BS,fast:2,slow:3,breakout:2,atrPeriod:2,exitConfirm:1,atrMultiple:4,
   capital:10000,riskPerTrade:.005,maxExposure:1,fee:.001,slip:.0004,minSamples:12,costComplete:true,evidenceSnapshots:evidence,...extra};}
-const fields=['maType','fast','slow','triggerType','breakout'];
+const fields=['maType','fast','slow','triggerType','breakout','minAgreement'];
 function checkFormula(d,bars,o){
   const f=d.formula,i=d.index;
   assert.deepEqual(fields.map(k=>f[k]),fields.map(k=>o[k]));
@@ -45,7 +45,7 @@ function checkFormula(d,bars,o){
 test('formula audit: old default configuration and nonzero golden ledger remain unchanged',()=>{
   const bars=periodic(),funding=[{time:START+366*BS,rate:.0002,markPrice:115}];
   const implicit=E.run(bars,options({funding})),explicit=E.run(bars,options({maType:'ema',triggerType:'channel',funding}));
-  assert.deepEqual(E.formulaOptionsFor({}),{maType:'ema',fast:20,slow:50,triggerType:'channel',breakout:20});
+  assert.deepEqual(E.formulaOptionsFor({}),{maType:'ema',fast:20,slow:50,triggerType:'channel',breakout:20,minAgreement:0});
   assert.deepEqual(implicit.decisions,explicit.decisions);assert.deepEqual(implicit.fills,explicit.fills);
   assert.equal(implicit.stats.closed,30);assert.equal(implicit.stats.fills,61);
   near(implicit.stats.netProfit,4559.189006181168,1e-8);
@@ -93,7 +93,8 @@ test('formula audit: strict channel equality, excluded current bar and ROC posit
 test('formula audit: bounded inputs reject invalid types and periods without coercion',()=>{
   for(const value of [undefined])assert.equal(E.formulaOptionsFor({maType:value}).maType,'ema');
   for(const patch of [{maType:'SMA'},{maType:null},{triggerType:'close-channel'},{triggerType:''},{fast:1},{slow:201},
-    {fast:2.5},{fast:'2'},{fast:null},{fast:NaN},{slow:Infinity},{breakout:0},{breakout:-2},{breakout:201},{fast:3,slow:3},{fast:4,slow:3}]){
+    {fast:2.5},{fast:'2'},{fast:null},{fast:NaN},{slow:Infinity},{breakout:0},{breakout:-2},{breakout:201},{fast:3,slow:3},{fast:4,slow:3},
+    {minAgreement:-.01},{minAgreement:1.01},{minAgreement:null},{minAgreement:'0.2'},{minAgreement:NaN},{minAgreement:Infinity}]){
     assert.throws(()=>E.formulaOptionsFor(patch),undefined,JSON.stringify(patch));
   }
   assert.equal(E.formulaOptionsFor({maType:'sma',triggerType:'roc',fast:199,slow:200,breakout:200}).slow,200);
@@ -128,7 +129,7 @@ for(const maType of ['ema','sma'])for(const triggerType of ['channel','roc']){
 
 test('formula audit: changed options cannot reuse a prepared context, sample index or decision snapshot',()=>{
   const bars=periodic(),o=options({maType:'sma',triggerType:'roc',fast:5,slow:10,breakout:5}),report=E.prepare(bars,o),ctx=E.contextFor(report);
-  for(const patch of [{maType:'ema'},{triggerType:'channel'},{fast:6},{slow:11},{breakout:6}]){
+  for(const patch of [{maType:'ema'},{triggerType:'channel'},{fast:6},{slow:11},{breakout:6},{minAgreement:.2}]){
     const changed={...report.options,...patch};
     assert.notEqual(E.strategyKey(changed),E.strategyKey(report.options));assert.notEqual(E.configHashFor(changed),E.configHashFor(report.options));
     assert.throws(()=>E.evaluate(ctx,null,changed),/重新计算/);

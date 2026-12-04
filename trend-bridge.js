@@ -90,19 +90,33 @@
     contextCache.set(a.id,out);
     return {...out,missing:[...out.missing],notes:[...out.notes]};
   }
+  // Binance sends numbers or numeric strings. JavaScript's Number(null),
+  // Number(false) and Number(' ') are all zero, not valid observations.
+  const wireNumber=x=>(typeof x==='number'||typeof x==='string'&&x.trim()!=='')&&Number.isFinite(Number(x));
+  function settlement(a,row){
+    if(!row||row.symbol!==(a.symbol??a.id)||!wireNumber(row.fundingTime)||Number(row.fundingTime)<=0||!wireNumber(row.fundingRate)){
+      throw Error('资金费标的、结算时间或费率无效。');
+    }
+    const observed=row.availableAt,mark=row.markPrice,timeMs=Number(row.fundingTime);
+    if(observed!=null&&(!wireNumber(observed)||Number(observed)<timeMs))throw Error('资金费公布时间无效或早于结算。');
+    if(mark!=null&&mark!==''&&(!wireNumber(mark)||Number(mark)<=0))throw Error('资金费标记价必须是正数。');
+    return {assetId:a.id,time:timeMs/1000,rate:Number(row.fundingRate),
+      ...(observed!=null?{availableAt:Number(observed)/1000}:{}),...(mark!=null&&mark!==''?{markPrice:Number(mark)}:{})};
+  }
   async function fundingHistory(a,bars,tf,signal) {
-    if(a.kind!=='um')return {funding:[],fundingComplete:true};
-    if(!bars?.length)return {funding:[],fundingComplete:false};
+    if(a.kind!=='um')return {funding:[],fundingFetched:true,fundingComplete:true};
+    if(!bars?.length)return {funding:[],fundingFetched:false,fundingComplete:false};
     const first=bars[0].time,last=bars.at(-1).time+(periods[tf]||86400),rows=[];
-    let start=Math.floor(first*1000),finished=false;
-    const end=Math.min(Date.now(),Math.floor(last*1000)-1);
+    // Include the prior day for signal evidence and the final close for ledger settlement.
+    // A settlement exactly at that close is not an input to that close's leverage vote.
+    const from=Math.max(0,Math.floor((first-86400)*1000)),end=Math.min(Date.now(),Math.floor(last*1000));
+    let start=from,finished=false;
     for(let page=0;page<32&&start<=end;page++) {
       const data=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:end,limit:1000}),signal);
       if(!Array.isArray(data))throw Error('资金费历史响应无效');
       for(const row of data){
-        const time=Number(row.fundingTime)/1000,rate=Number(row.fundingRate),markPrice=Number(row.markPrice);
-        if(row.symbol!==a.symbol||!Number.isFinite(time)||!Number.isFinite(rate))throw Error('历史资金费标的或数值无效');
-        if(time>=first&&time<last)rows.push({assetId:a.id,time,rate,...(markPrice>0?{markPrice}:{})});
+        const f=settlement(a,row);
+        if(f.time>=from/1000&&f.time<=end/1000)rows.push(f);
       }
       if(data.length<1000){finished=true;break;}
       const next=Number(data.at(-1).fundingTime)+1;
@@ -110,10 +124,12 @@
       start=next;if(start>end)finished=true;
     }
     const funding=[...new Map(rows.map(r=>[r.time,r])).values()].sort((l,r)=>l.time-r.time);
-    // Settlement intervals may vary; declare complete only when both edges and every gap are covered.
-    const complete=finished&&funding.length>0&&funding[0].time<=first+86400&&funding.at(-1).time>=last-86400&&
-      funding.every((f,i)=>i===0||f.time-funding[i-1].time<=86400);
-    return {funding,fundingComplete:complete,fundingFrom:funding[0]?.time,fundingTo:funding.at(-1)?.time};
+    // Preserve unpublished settlements for later replay, but never use them
+    // to certify either edge or an internal gap of the current cost history.
+    const cutoff=Math.min(end/1000,last),visible=funding.filter(f=>(f.availableAt??f.time)<=cutoff);
+    const complete=finished&&visible.length>0&&visible[0].time<=first+86400&&visible.at(-1).time>=last-86400&&
+      visible.every((f,i)=>i===0||f.time-visible[i-1].time<=86400);
+    return {funding,fundingFetched:finished,fundingComplete:complete,fundingFrom:visible[0]?.time,fundingTo:visible.at(-1)?.time};
   }
   function clearChart(resume=true) {
     if(!chart)return;
@@ -131,9 +147,9 @@
     registerAsset:a=>{if(eligible(a))registeredAssets.set(a.id,a);},
     fundingSince:async(a,from,signal)=>{
       if(a.kind!=='um')return [];
-      const rows=await request(binanceUrl(a,'fundingRate',{startTime:Math.floor(from*1000),endTime:Date.now(),limit:1000}),signal);
+      const end=Date.now(),rows=await request(binanceUrl(a,'fundingRate',{startTime:Math.floor(from*1000),endTime:end,limit:1000}),signal);
       if(!Array.isArray(rows)||rows.length>=1000)throw Error('近期资金费响应不完整');
-      return rows.filter(r=>r.symbol===a.symbol).map(r=>({assetId:a.id,time:Number(r.fundingTime)/1000,rate:Number(r.fundingRate),...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})}));
+      return rows.map(r=>settlement(a,r)).filter(f=>(f.availableAt??f.time)<=end/1000);
     },
     live:async(a,tf,signal,{sinceFunding}={})=>{
       if(!eligible(a))throw Error('模拟盘支持 USDT 现货或 USDT / USDC U 本位永续。');
@@ -162,11 +178,7 @@
             for(let page=0;page<32;page++){
               const list=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:Math.floor(now*1000),limit:1000}),signal);
               if(!Array.isArray(list))throw Error('资金费响应无效');
-              for(const r of list){
-                const time=Number(r.fundingTime)/1000,rate=Number(r.fundingRate);
-                if(r.symbol!==symbol||!Number.isFinite(time)||!Number.isFinite(rate))throw Error('实时资金费标的或数值无效');
-                funding.push({assetId:a.id,time,rate,...(Number(r.markPrice)>0?{markPrice:Number(r.markPrice)}:{})});
-              }
+              for(const r of list)funding.push(settlement(a,r));
               if(list.length<1000){finished=true;break;}
               const next=Number(list.at(-1).fundingTime)+1;if(next<=start)break;start=next;
             }
@@ -176,6 +188,8 @@
         }catch(e){if(signal?.aborted)throw e;fundingComplete=false;}
       }
       signal?.throwIfAborted();
+      // Filter at return time so that a cached settlement can become visible on a later tick.
+      funding=funding.filter(f=>(f.availableAt??f.time)<=now);
       return {quote:{symbol,assetId:a.id,bid,ask,mark:(bid+ask)/2,time:Number(book.time)>0?Number(book.time)/1000:now},bar,closed,funding,fundingComplete,asOf:now};
     },
     assets:()=>[...new Map([...directories.um.items.values(),...watch,...catalog,...registeredAssets.values()].filter(eligible).map(a=>[a.id,a])).values()],
@@ -193,8 +207,8 @@
       signal?.throwIfAborted();
       const result=snapshot.status==='fulfilled'?snapshot.value:{asOf:Date.now()/1000,source:'Binance / CoinGecko',missing:['当前上下文数据不可用'],notes:[]};
       if(funding.status==='fulfilled')Object.assign(result,funding.value);
-      else {result.funding=[];result.fundingComplete=false;result.missing.push('历史资金费读取失败，回测未完整计入资金费');}
-      if(a.kind==='um'&&!result.fundingComplete)result.missing.push('历史资金费覆盖不完整：不输出净获利概率，也不新增仓位。');
+      else {result.funding=[];result.fundingFetched=false;result.fundingComplete=false;result.missing.push('历史资金费读取失败，回测未完整计入资金费');}
+      if(a.kind==='um'&&!result.fundingComplete)result.missing.push('末根收盘时资金费覆盖不完整：该时点不输出净获利概率，也不新增仓位。');
       return result;
     },
     chartActive:()=>Boolean(chart),clearChart,paintChartStatus,

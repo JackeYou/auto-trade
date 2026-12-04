@@ -33,7 +33,8 @@
     const bars=await root.TrendBridge.history(c.asset,c.tf,c.count+api.warmupBars(settings),asOf,signal||new AbortController().signal);
     const context=await root.TrendBridge.context(c.asset,signal,{bars,tf:c.tf});
     const options={...settings,asOf,startIndex:Math.max(0,bars.length-c.count),
-      evidenceSnapshots,funding:context.funding??[],costComplete:!c.asset.kind||context.fundingComplete===true};
+      evidenceSnapshots,funding:context.funding??[],fundingFetched:!c.asset.kind||context.fundingFetched===true,
+      costComplete:!c.asset.kind?true:context.fundingFetched===true?undefined:false};
     const report=api.prepare(bars,options);
     const session={asset:c.asset,tf:c.tf,bars:report.bars,report,options:report.options,context,count:c.count,asOf,evidenceSnapshots};
     latest=session;return session;
@@ -42,13 +43,14 @@
   function decide(session,paper,live){
     const api=engine(),context=api.contextFor(session.report),{bars,indicators:ind,index:i,decisionAt}=context,last=bars[i];
     const mode=session.options??session.report.options;
-    const historyFresh=live.closed?.time===last.time&&['open','high','low','close','volume'].every(k=>live.closed[k]===undefined||live.closed[k]===last[k]);
+    const historyFresh=live.closed?.time===last.time&&live.closed.takerBuyVolume===last.takerBuyVolume&&
+      ['open','high','low','close','volume'].every(k=>live.closed[k]===undefined||live.closed[k]===last[k]);
     // Only the execution adapter consumes live funding and quotes. The shared
     // estimate, stops and four questions depend on the same closed context.
     const decision=api.evaluate({...context,equity:paper.equity},paper.position??null,mode);
     const long=api.describeDirection(decision,'long'),short=api.describeDirection(decision,'short');
     const formula=decision.formula,preview=api.preview(context,live.bar,mode);
-    const metrics={long,short,lastClosedTime:decisionAt,price:formula.close,formula,
+    const metrics={long,short,lastClosedTime:decisionAt,price:formula.close,formula,agreement:decision.agreement,minAgreement:decision.minAgreement,
       emaFast:formula.maType==='ema'?formula.fastValue:null,emaSlow:formula.maType==='ema'?formula.slowValue:null,
       atr:decision.atr,volumeRatio:ind.volumeRatio[i],preview,questions:decision.questions,evidenceMode:decision.evidenceMode,
       minProbability:decision.minProbability,evidence:decision.evidence,evidenceStatus:decision.evidenceStatus,

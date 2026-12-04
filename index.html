@@ -73,19 +73,19 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
 #imThsBoard{flex-basis:100%;min-width:0}#imThsBoard iframe{display:block;width:100%;height:min(430px,56vh);border:1px solid var(--line);border-radius:5px;background:#fff}#indicatorMarket .imListPane .imListHead{min-height:35px}
 .historyRange{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 14px;border-top:1px solid var(--line);font-size:12px}.historyRange[hidden],.historyRange [hidden]{display:none!important}.historyRange strong{font-weight:500;color:var(--dim);margin-right:4px}.historyRange button{border:1px solid var(--line);border-radius:5px;padding:3px 9px}.historyRange button[aria-pressed=true]{border-color:var(--gold-line);color:var(--gold);background:var(--gold-soft)}#rangeStatus{color:var(--dim);font-variant-numeric:tabular-nums;margin-left:auto}@media(max-width:680px){#rangeStatus:not(:empty){flex-basis:100%;margin-left:0}}
 </style>
-<link rel="stylesheet" href="./strategy-tools.css?v=343510b6">
+<link rel="stylesheet" href="./strategy-tools.css?v=580245046a73">
 <script defer src="./strategy-tools.js?v=1a8707e269a9"></script>
-<link rel="stylesheet" href="./trend-system.css?v=3204c84de813">
-<script defer src="./trend-engine.js?v=dd8fd7973f21"></script>
-<script defer src="./trend-bridge.js?v=944c9a48d105"></script>
-<script defer src="./trend-system.js?v=75f7860b3608"></script>
+<link rel="stylesheet" href="./trend-system.css?v=5aef98034e22">
+<script defer src="./trend-engine.js?v=65297c02e355"></script>
+<script defer src="./trend-bridge.js?v=42525b093e07"></script>
+<script defer src="./trend-system.js?v=3db9668e103c"></script>
 <link rel="stylesheet" href="./paper-trading.css?v=681b5f091a46">
-<script defer src="./paper-engine.js?v=a674b576f46b"></script>
-<script defer src="./trend-session.js?v=bfebbdd80631"></script>
-<script defer src="./paper-trading.js?v=33eda9d76c31"></script>
+<script defer src="./paper-engine.js?v=320530f7966d"></script>
+<script defer src="./trend-session.js?v=3e8348c000d3"></script>
+<script defer src="./paper-trading.js?v=778ce253062c"></script>
 <link rel="stylesheet" href="./trend-market.css?v=bc451f411688">
-<script defer src="./trend-scanner.js?v=02d6cbd2ce2d"></script>
-<script defer src="./trend-market.js?v=e79e0c451f9e"></script>
+<script defer src="./trend-scanner.js?v=7de56f5b6bee"></script>
+<script defer src="./trend-market.js?v=663e0d255543"></script>
 </head>
 <body>
 <svg style="display:none" aria-hidden="true"><defs>
@@ -469,7 +469,7 @@ function groupCandles(bars,p,stock=false,limit=320){
  return groups.slice(-limit);
 }
 function coinBars(rows){return validBars(rows.map(([time,low,high,open,close,volume])=>({time,open:+open,high:+high,low:+low,close:+close,volume:+volume})))}
-function binanceBars(rows,limit=320){return validBars(rows.map(([time,o,h,l,c,v])=>({time:time/1000,open:+o,high:+h,low:+l,close:+c,volume:+v})),limit)}
+function binanceBars(rows,limit=320){return validBars(rows.map(row=>{const [time,o,h,l,c,v]=row,bar={time:time/1000,open:+o,high:+h,low:+l,close:+c,volume:+v},rawTaker=row.length>9?row[9]:undefined,validTaker=typeof rawTaker==='number'||(typeof rawTaker==='string'&&rawTaker.trim()!=='');if(validTaker&&Number.isFinite(Number(rawTaker))&&Number(rawTaker)>=0&&Number(rawTaker)<=+v)bar.takerBuyVolume=Number(rawTaker);return bar}),limit)}
 async function json(url,signal){
  const ctrl=new AbortController(),id=setTimeout(()=>ctrl.abort(),7500);
  const cancel=()=>ctrl.abort();if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});

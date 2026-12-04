@@ -5,14 +5,15 @@
   const fmt = (value, digits = 2) => Number.isFinite(Number(value)) && value !== null ? Number(value).toLocaleString('zh-CN', {maximumFractionDigits:digits}) : '—';
   const pct = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + (value * 100).toFixed(2) + '%' : '—';
   const rate = value => Number.isFinite(value) ? (value * 100).toFixed(1) + '%' : '—';
-  const clock = time => Number.isFinite(time) ? new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false}).format(new Date(time * 1000)) : '—';
+  const dateTimeFormat = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false});
+  const clock = time => Number.isFinite(time) ? dateTimeFormat.format(new Date(time * 1000)) : '—';
   const prices = value => fmt(value, Number(value) < 1 ? 6 : 2);
   const sideNames = {long:'持有多头', short:'持有空头', flat:'空仓等待'};
   const actionNames = {openLong:'开多',closeLong:'平多',openShort:'开空',closeShort:'平空',reverseLong:'平空后开多',reverseShort:'平多后开空'};
   const actionsClass = {openLong:'tr-long',closeLong:'tr-close-long',openShort:'tr-short',closeShort:'tr-close-short'};
   const preferencesKey = 'candledesk-v1:trend-system';
-  const formulaDefaults=Object.freeze({maType:'ema',triggerType:'channel',fast:20,slow:50,breakout:20});
-  const formulaPreferenceIds=['trMaType','trTriggerType','trFast','trSlow','trBreakout'];
+  const formulaDefaults=Object.freeze({maType:'ema',triggerType:'channel',fast:20,slow:50,breakout:20,minAgreement:.2});
+  const formulaPreferenceIds=['trMaType','trTriggerType','trFast','trSlow','trBreakout','trMinAgreement'];
   let formulaInputStamp=null;
   let report = null, last = null, controller = null, assets = [], context = null, page = 0;
   const pageSize = 30;
@@ -49,16 +50,28 @@
           <label>慢线周期<input id="trSlow" type="number" min="2" max="200" step="1" value="50" required><small>须大于快线周期</small></label>
           <label>触发条件<select id="trTriggerType"><option value="channel">此前 N 根价格通道突破</option><option value="roc">ROC(N)动量方向</option></select><small>通道取此前高/低且排除当前K线；ROC=(当前收盘/ N 根前收盘)−1</small></label>
           <label>触发周期 N<input id="trBreakout" type="number" min="2" max="200" step="1" value="20" required><small>2–200 根</small></label>
+          <label>最低一致度设底 %<input id="trMinAgreement" type="number" min="0" max="100" step="1" value="20" required><small>0–100%；按一致度设底开仓（非概率）</small></label>
           <button type="button" id="trFormulaReset">恢复默认公式</button>
         </div>
         <p id="trFormulaEditStatus" class="tr-formula-meta">编辑方案 · 等待载入已保存参数并生成动态公式模板。</p>
+        <div class="tr-agreement-summary" id="trAgreementSummary" aria-live="polite" aria-label="六维看涨看跌看平信号一致度">
+          <p id="trAgreementFormulaText">一致度公式：Raw = (s₁趋势动量 + s₂主动CVD + s₃盘口OBI + s₄杠杆OI/费率 + s₅情绪FGI + s₆跨市场流动性) / 6；Adjusted = Raw × 波动收缩(正常 ×1.0 或 P90 高波 ×0.7)；若 |Raw| &lt; 0.3 且正分 ≥ 2、负分 ≥ 2，为无共识/冲突：看涨 = 0%、看跌 = 0%、看平 = 100%；否则：看涨 = max(0, Adjusted)、看跌 = max(0, −Adjusted)、看平 = 1 − |Adjusted|。看涨 + 看跌 + 看平 = 100%（信号一致度 ≠ 涨跌/获利概率）。</p>
+          <div class="tr-agreement-cards">
+            <div class="tr-agreement-card tr-agreement-bull"><span>看涨一致度</span><strong id="trAgreementBull">未知 / 待计算</strong><small id="trAgreementBullVotes">六维票数待计算</small></div>
+            <div class="tr-agreement-card tr-agreement-bear"><span>看跌一致度</span><strong id="trAgreementBear">未知 / 待计算</strong><small id="trAgreementBearVotes">六维票数待计算</small></div>
+            <div class="tr-agreement-card tr-agreement-flat"><span>看平一致度</span><strong id="trAgreementFlat">未知 / 待计算</strong><small id="trAgreementFlatVotes">含中性、未观测或冲突归平</small></div>
+            <div class="tr-agreement-card tr-agreement-regime"><span>共振与尾部波动</span><strong id="trAgreementRegime">未知 / 待计算</strong><small id="trAgreementRegimeDetail">10 期波动率 / 已收盘 60 期 P90</small></div>
+          </div>
+          <div class="tr-agreement-dimensions" id="trAgreementDimensions" aria-label="六维已收盘评分明细"></div>
+          <p class="tr-agreement-note">六维固定分母；未观测记 0 但不可当作已知中性，也不按已知维度重新归一。正负反向票的净抵消部分与高波收缩差额均归入看平一致度；三态恒加总 100%。一致度不是上涨概率或交易获利概率。</p>
+        </div>
         <div class="tr-formula-results" id="trFormulaResults">
           <article class="tr-formula-side" id="trFormulaLong"><h4>做多公式</h4><p class="tr-formula-equation" id="trFormulaLongEquation"></p><div class="tr-formula-checks" id="trFormulaLongChecks"></div></article>
           <article class="tr-formula-side" id="trFormulaShort"><h4>做空公式</h4><p class="tr-formula-equation" id="trFormulaShortEquation"></p><div class="tr-formula-checks" id="trFormulaShortChecks"></div></article>
         </div>
         <p id="trFormulaDecisionReason" class="tr-formula-meta">回测尚未运行；当前只显示编辑模板和“待计算”，不会把未知项当作通过。</p>
         <p id="trFormulaPaperFrozen" class="tr-formula-frozen">模拟账户冻结方案：当前无已启动账户。修改此编辑草案不会改动既有模拟账户。</p>
-        <p class="tr-formula-footnote">基础条件来自引擎同一决策：方向权限、快慢线关系、所选通道/ROC触发；量比、趋势强度与ATR波动只用于样本分组，不作为额外入场门。组合模式要求时点证据、完整成本、成熟样本、pNet 严格高于阈值且 E&gt;0。退出/保护独立于开仓门。技术诊断不适用综合基本面门，但仍执行显式事件暂停；不会将未知伪装为通过。</p>
+        <p class="tr-formula-footnote">基础条件来自引擎同一决策：方向权限、快慢线关系、所选通道/ROC触发与六维信号一致度设底；均线动量只投一票。量比、趋势强度与ATR波动只用于历史样本分组，不重复投票。综合模式还要求时点证据、完整成本、成熟样本、pNet 严格高于阈值且 E&gt;0；一致度不能代替概率、净期望或固定风险。退出/保护独立于新增仓位门。技术诊断不适用综合基本面门，但仍执行显式事件暂停；不会将未观测伪装为已知或通过。</p>
       </section>
       <details class="tr-rules" id="trPitPanel"><summary>导入时点基本面与事件快照</summary><label>JSON 文件<input type="file" id="trPitFile" accept="application/json,.json"></label><p id="trPitStatus" class="tr-note" role="status" aria-live="polite">仅使用信号决策时点已公开且有效的同标的快照。</p><button type="button" id="trPitClear">清除已导入快照</button></details>
       <p class="tr-note" id="trRiskExplain"></p>
@@ -105,8 +118,10 @@
     if(!['channel','roc'].includes(triggerType))throw Error('触发条件只允许价格通道或 ROC 动量。');
     const read=(id,label)=>{const input=$(id),value=Number(input.value);if(!input.checkValidity()||!Number.isInteger(value)||value<2||value>200)throw Error(label+' 必须是 2–200 的整数根数。');return value;};
     const fast=read('trFast','快线周期'),slow=read('trSlow','慢线周期'),breakout=read('trBreakout','触发周期 N');
+    const agreementInput=$('trMinAgreement'),agreementPercent=Number(agreementInput.value);
+    if(!agreementInput.checkValidity()||agreementInput.value===''||!Number.isFinite(agreementPercent)||agreementPercent<0||agreementPercent>100)throw Error('最低一致度设底必须是 0–100% 的有效数值。');
     if(fast>=slow)throw Error('快线周期必须严格小于慢线周期。');
-    return {maType,triggerType,fast,slow,breakout};
+    return {maType,triggerType,fast,slow,breakout,minAgreement:agreementPercent/100};
   }
   function getOptions() {
     if (!$('trMinProbability').checkValidity()) throw Error('最低净获利概率必须在 0–100 之间。');
@@ -126,15 +141,42 @@
     const fast=`${String(config.maType||'ema').toUpperCase()}${config.fast??'?'}`,slow=`${String(config.maType||'ema').toUpperCase()}${config.slow??'?'}`;
     const sign=side==='long'?'>':'<';
     const trigger=config.triggerType==='roc'?`ROC(${config.breakout??'?'}) ${sign} 0%`:`收盘 ${sign} 此前 ${config.breakout??'?'} 根 ${side==='long'?'最高价':'最低价'}`;
-    return `${fast} ${sign} ${slow} 且 ${trigger}；综合模式另需证据、成本、成熟样本、pNet 与 E 门槛。`;
+    return `${fast} ${sign} ${slow} 且 ${trigger} 且 ${side==='long'?'看涨':'看跌'}一致度 ≥ ${rate(config.minAgreement??formulaDefaults.minAgreement)}；综合模式另需证据、成本、成熟样本、pNet 与 E 门槛。`;
   }
   function frozenPaperOptions(){
     const envelope=window.PaperTrading?.getAccount?.(),config=envelope?.config;
     if(!config)return null;
     const source=config.options||config;
     return {envelope,config,formula:{maType:source.maType??formulaDefaults.maType,triggerType:source.triggerType??formulaDefaults.triggerType,
-      fast:source.fast??formulaDefaults.fast,slow:source.slow??formulaDefaults.slow,breakout:source.breakout??formulaDefaults.breakout},
+      fast:source.fast??formulaDefaults.fast,slow:source.slow??formulaDefaults.slow,breakout:source.breakout??formulaDefaults.breakout,
+      minAgreement:source.minAgreement??0},
       minProbability:source.minProbability,evidenceMode:source.evidenceMode};
+  }
+  const agreementDimensions=Object.freeze([['trend','价格动量与趋势'],['cvd','主动订单流 CVD'],['obi','盘口挂单不平衡 OBI'],['leverage','杠杆与仓位结构'],['fgi','情绪极端逆向 FGI'],['macro','跨市场流动性']]);
+  function renderAgreementSummary(agreement){
+    const known=!!agreement&&Array.isArray(agreement.dimensions)&&agreement.dimensions.length===6;
+    const count=known?agreement.knownDimensions:0;
+    for(const [id,value] of [['trAgreementBull',agreement?.bull],['trAgreementBear',agreement?.bear],['trAgreementFlat',agreement?.flat]]){
+      $(id).textContent=known&&Number.isFinite(value)?rate(value):'未知 / 待计算';
+    }
+    $('trAgreementBullVotes').textContent=known?`看涨 ${agreement.bullCount} 票 / 6 维；已观测 ${count} 维`:'六维票数待计算';
+    $('trAgreementBearVotes').textContent=known?`看跌 ${agreement.bearCount} 票 / 6 维；未观测 ${6-count} 维`:'六维票数待计算';
+    $('trAgreementFlatVotes').textContent=known?`${agreement.flatCount} 维中性或未观测${agreement.conflict?'；多空冲突强制看平':''}`:'含中性、未观测或冲突归平';
+    const volatility=agreement?.volatility||{};
+    $('trAgreementRegime').textContent=!known?'未知 / 待计算':agreement.conflict?'无共识冲突 · 禁开仓':agreement.state==='bull'?'偏多共振':agreement.state==='bear'?'偏空共振':'看平观望';
+    $('trAgreementRegimeDetail').textContent=!known?'10 期波动率 / 已收盘 60 期 P90':
+      (volatility.known?(volatility.high?'高波 >P90 · 收缩 ×0.7':'正常波动 ×1.0'):'波动率 P90 未就绪 · 不收缩 ×1.0')+
+      (volatility.known?`；当前 ${rate(volatility.current)} / P90 ${rate(volatility.p90)}`:'');
+    const host=$('trAgreementDimensions');host.replaceChildren();
+    for(const [index,[key,label]] of agreementDimensions.entries()){
+      const dimension=known?agreement.dimensions[index]:null;
+      const missing=!dimension||dimension.status==='missing';
+      const value=missing?'未观测':dimension.score>0?'+1':dimension.score<0?'-1':'0';
+      const badge=node('span','tr-agreement-dimension '+(missing?'tr-agreement-missing':dimension.score>0?'tr-agreement-positive':dimension.score<0?'tr-agreement-negative':'tr-agreement-neutral'));
+      badge.textContent=(dimension?.label||label)+' · '+value+(dimension?.status==='partial'?'（仅部分证据）':'');
+      badge.title=dimension?.detail||(!known?'尚未运行回测；'+label+'待计算':missing?label+'：历史未观测':'');
+      host.append(badge);
+    }
   }
   function renderFormulaSide(side,decision,formula,config){
     const host=$('trFormula'+(side==='long'?'Long':'Short')+'Checks'),equation=$('trFormula'+(side==='long'?'Long':'Short')+'Equation');
@@ -145,7 +187,8 @@
     const close=Number.isFinite(formula?.close)?prices(formula.close):'未知';
     const trigger=triggerType==='roc'?`ROC(${n}) ${sign} 0%（当前 ${Number.isFinite(formula?.roc)?pct(formula.roc):'未知'}）`:
       `收盘 ${close} ${sign} 此前 ${n} 根${side==='long'?'最高价':'最低价'}（${side==='long'?'上沿':'下沿'} ${Number.isFinite(side==='long'?formula?.upper:formula?.lower)?prices(side==='long'?formula.upper:formula.lower):'未知'}）`;
-    equation.textContent=`${fastName} ${sign} ${slowName}（${fastValue} ${sign} ${slowValue}）且 ${trigger}`;
+    const threshold=Number.isFinite(formula?.minAgreement)?formula.minAgreement:Number.isFinite(config.minAgreement)?config.minAgreement:formulaDefaults.minAgreement;
+    equation.textContent=`${fastName} ${sign} ${slowName}（${fastValue} ${sign} ${slowValue}）且 ${trigger} 且 ${side==='long'?'看涨':'看跌'}一致度 ≥ ${rate(threshold)}`;
     const trendDetail=`${fastName}=${fastValue}；${slowName}=${slowValue}`;
     const triggerDetail=triggerType==='roc'?`ROC=${Number.isFinite(formula?.roc)?pct(formula.roc):'未知'}；严格${side==='long'?'大于':'小于'}0%`:
       `收盘=${close}；比较此前${n}根，不含当前K线；阈值=${Number.isFinite(side==='long'?formula?.upper:formula?.lower)?prices(side==='long'?formula.upper:formula.lower):'未知'}`;
@@ -154,6 +197,9 @@
     const triggerKnown=Number.isFinite(formula?.close)&&(triggerType==='roc'?Number.isFinite(formula?.roc):Number.isFinite(side==='long'?formula?.upper:formula?.lower));
     addFormulaCheck(host,'均线趋势',trendKnown?gates.trend:null,trendDetail,trendKnown?undefined:'unknown');
     addFormulaCheck(host,config.triggerType==='roc'?'ROC动量触发':'价格通道触发',triggerKnown?gates.breakout:null,triggerDetail,triggerKnown?undefined:'unknown');
+    const agreement=decision?.agreement,alignment=agreement?.[side==='long'?'bull':'bear'];
+    addFormulaCheck(host,'一致度设底门',agreement?gates.agreement:null,
+      `${side==='long'?'看涨':'看跌'}一致度 ${agreement&&Number.isFinite(alignment)?rate(alignment):'未知'} ≥ ${rate(threshold)}；六维固定分母；冲突禁开仓`,agreement?undefined:'unknown');
     const technical=decision?.evidenceMode==='technical';
     addFormulaCheck(host,'综合时点证据',gates.evidence,technical?'technical 模式：基本面/事件不适用':'同标的且决策时点已发布的证据',technical?'na':undefined);
     addFormulaCheck(host,'方向基本面',gates.fundamental,technical?'technical 模式：不适用':(decision?.evidenceBuckets?.fundamental||'时点分类未知'),technical?'na':undefined);
@@ -177,15 +223,16 @@
     const meta=$('trFormulaEditStatus');
     if(decision){meta.textContent='回测末根收盘 · '+assetLabel(last.asset)+' · '+last.tf+' · '+clock(decision.decisionAt??decision.time)+' · '+(decision.strategyVersion||'策略版本未知')+' / '+(decision.configHash||'配置签名未知')+'；此结果属于已运行的回测配置。';}
     else meta.textContent='编辑方案 · '+String(draft.maType||'未知').toUpperCase()+String(draft.fast||'?')+' / '+String(draft.maType||'未知').toUpperCase()+String(draft.slow||'?')+' + '+(draft.triggerType==='roc'?'ROC':'此前高低通道')+String(draft.breakout||'?')+'；参数有效仍须重新运行，未知值不会显示为通过。';
+    renderAgreementSummary(decision?.agreement||null);
     renderFormulaSide('long',decision,formula,config);renderFormulaSide('short',decision,formula,config);
     const reason=$('trFormulaDecisionReason');reason.textContent=decision?(decision.entryReason||decision.reason||current.reason||'引擎未提供开仓理由'):'待计算 · '+(report?'引擎未返回收盘决策':'尚未运行回测；编辑模板不代表公式已计算');
     const frozen=frozenPaperOptions();
-    $('trFormulaPaperFrozen').textContent=frozen?'模拟账户冻结方案 · '+(frozen.config.asset?.symbol||frozen.config.asset?.id||'标的未知')+' · '+(frozen.config.tf||frozen.config.period||'周期未知')+' · '+formulaTemplate(frozen.formula,'long')+' 阈值 '+rate(frozen.minProbability)+' · '+(frozen.evidenceMode==='technical'?'technical':'combined')+'；改变上方编辑方案不会修改该账户。':'模拟账户冻结方案：当前无已启动账户。修改此编辑草案不会改动既有模拟账户。';
+    $('trFormulaPaperFrozen').textContent=frozen?'模拟账户冻结方案 · '+(frozen.config.asset?.symbol||frozen.config.asset?.id||'标的未知')+' · '+(frozen.config.tf||frozen.config.period||'周期未知')+' · '+formulaTemplate(frozen.formula,'long')+' · 看涨/看跌一致度设底 '+rate(frozen.formula.minAgreement)+' · pNet 阈值 '+rate(frozen.minProbability)+' · '+(frozen.evidenceMode==='technical'?'technical':'combined')+'；改变上方编辑方案不会修改该账户。':'模拟账户冻结方案：当前无已启动账户。修改此编辑草案不会改动既有模拟账户。';
   }
   function updateFormulaValidation(){
     let error='';try{formulaSettings();}catch(e){error=e.message;}
     const status=$('trFormulaValidation');status.textContent=error?'参数无效 · '+error:'参数有效 · 运行后才显示实际值与条件';status.classList.toggle('tr-formula-invalid',!!error);
-    for(const id of ['trMaType','trTriggerType','trFast','trSlow','trBreakout'])$(id).setAttribute('aria-invalid',String(!!error));
+    for(const id of formulaPreferenceIds)$(id).setAttribute('aria-invalid',String(!!error));
     if($('trRun'))$('trRun').disabled=!!error||!assets.length||!!controller;
     renderFormulaPanel();return !error;
   }
@@ -233,7 +280,7 @@
     updateFormulaValidation();
   }
   function clearResult() { report = null; last = null; context = null; $('trReport').hidden = true; $('trEmpty').hidden = false; $('trChart').disabled = true; window.TrendBridge?.clearChart?.(); renderFormulaPanel(); }
-  function fundingIncomplete() { return !!last?.asset?.kind && context?.fundingComplete !== true; }
+  function fundingIncomplete() { return !!last?.asset?.kind && (report?.costComplete !== true || context?.fundingComplete !== true); }
   function setBusy(busy) { $('trRun').disabled=busy||!formulaSettingsValid()||!assets.length; $('trCancel').hidden=!busy; $('trForm').setAttribute('aria-busy',String(busy)); }
   function formulaSettingsValid(){try{formulaSettings();return true;}catch(_){return false;}}
   function number(id) { const input = $(id), value = Number(input.value); if (!input.checkValidity() || !Number.isFinite(value)) throw Error('请填写有效的' + input.parentElement.firstChild.textContent + '。'); return value; }
@@ -258,7 +305,8 @@
       if (controller !== task || task.signal.aborted) return;
       options.startIndex = Math.max(0,bars.length-count);
       options.assetId = asset.id; options.period = tf;
-      options.costComplete = !asset.kind || context?.fundingComplete === true;
+      options.fundingFetched = !asset.kind || context?.fundingFetched === true;
+      options.costComplete = !asset.kind ? true : context?.fundingFetched === true ? undefined : false;
       options.evidenceSnapshots = window.TrendEvidence?.getSnapshots?.() || [];
       options.asOf = asOf;
       options.barSeconds = { '1h':3600,'4h':14400,'1d':86400,'1w':604800 }[tf];
@@ -283,7 +331,7 @@
     const current = report.current || {}, stats = report.stats || {};
     $('trReportTitle').textContent = assetLabel(last.asset) + ' · ' + ({'1h':'1 小时','4h':'4 小时','1d':'日线','1w':'周线'}[last.tf] || last.tf);
     $('trReportRange').textContent = clock(report.from) + ' 至 ' + clock(report.to) + ' · UTC+8 显示 / UTC K 线边界';
-    $('trReportParams').textContent = '本次运行参数 · '+last.count+' 根 · '+String(last.options.maType||'ema').toUpperCase()+last.options.fast+'/'+String(last.options.maType||'ema').toUpperCase()+last.options.slow+' · '+(last.options.triggerType==='roc'?'ROC('+last.options.breakout+')':'此前'+last.options.breakout+'根价格通道')+' · ATR'+(last.options.atrPeriod||14)+'×'+last.options.atrMultiple+' · 初始资金 '+fmt(last.options.capital)+' · 风险 '+rate(last.options.riskPerTrade)+' · pNet 硬阈值 > '+rate(last.options.minProbability)+' · 证据模式：'+(last.options.evidenceMode==='technical'?'量价技术诊断':'综合证据')+' · E 必须 > 0';
+    $('trReportParams').textContent = '本次运行参数 · '+last.count+' 根 · '+String(last.options.maType||'ema').toUpperCase()+last.options.fast+'/'+String(last.options.maType||'ema').toUpperCase()+last.options.slow+' · '+(last.options.triggerType==='roc'?'ROC('+last.options.breakout+')':'此前'+last.options.breakout+'根价格通道')+' · ATR'+(last.options.atrPeriod||14)+'×'+last.options.atrMultiple+' · 初始资金 '+fmt(last.options.capital)+' · 风险 '+rate(last.options.riskPerTrade)+' · 一致度设底 ≥ '+rate(last.options.minAgreement)+'（非概率） · pNet 硬阈值 > '+rate(last.options.minProbability)+' · 证据模式：'+(last.options.evidenceMode==='technical'?'量价技术诊断':'综合证据')+' · E 必须 > 0';
     $('trPosition').textContent = sideNames[current.position] || '—'; $('trPosition').className = current.position === 'long' ? 'tr-positive' : current.position === 'short' ? 'tr-negative' : '';
     $('trPositionDetail').textContent = current.position !== 'flat' ? '数量 ' + fmt(current.quantity,6) + ' · 开仓价 ' + prices(current.entryPrice) : '没有持仓风险，等待有效信号';
     $('trStop').textContent = current.position !== 'flat' ? prices(current.stop) : '—';
@@ -334,7 +382,8 @@
     const badge=canOpen?'硬门通过':blocked?'未通过硬门':current.position&&current.position!=='flat'?'持仓管理':'等待信号';
     const tone=canOpen?'tr-positive':blocked?'tr-negative':'';
     const p=decision.probability||{}, threshold=decision.minProbability??last.options.minProbability;
-    const detail=[Number.isFinite(p.pNet??p.p)?'pNet '+rate(p.pNet??p.p):'pNet 未知',Number.isFinite(p.n)?'n '+fmt(p.n,0):'n 未知',Number.isFinite(p.expectancy)?'E '+pct(p.expectancy):'E 未知','阈值 '+rate(threshold)].join(' · ');
+    const agreement=decision.agreement,side=decision.side===-1?'bear':'bull';
+    const detail=[agreement&&Number.isFinite(agreement[side])?'信号一致度 '+rate(agreement[side])+' / 设底 '+rate(agreement.minAgreement):'一致度未知',Number.isFinite(p.pNet??p.p)?'pNet '+rate(p.pNet??p.p):'pNet 未知',Number.isFinite(p.n)?'n '+fmt(p.n,0):'n 未知',Number.isFinite(p.expectancy)?'E '+pct(p.expectancy):'E 未知','pNet 阈值 '+rate(threshold)].join(' · ');
     $('trDecision').textContent=title; $('trDecision').className='tr-decision '+tone;
     $('trFeasibleBadge').textContent=badge; $('trFeasibleBadge').className='tr-badge '+tone;
     $('trDecisionNote').textContent=detail;
@@ -431,7 +480,7 @@
   for(const id of ['trCount','trCapital','trRisk','trFee','trSlip','trATR'])$(id).addEventListener('input',markStale);
   formulaInputStamp=formulaSignature();
   for(const id of formulaPreferenceIds){$(id).addEventListener('input',formulaEdited);$(id).addEventListener('change',formulaEdited);}
-  $('trFormulaReset').addEventListener('click',()=>{for(const id of formulaPreferenceIds){const key=id==='trMaType'?'maType':id==='trTriggerType'?'triggerType':id==='trFast'?'fast':id==='trSlow'?'slow':'breakout';$(id).value=String(formulaDefaults[key]);}formulaEdited();});
+  $('trFormulaReset').addEventListener('click',()=>{for(const id of formulaPreferenceIds){const key={trMaType:'maType',trTriggerType:'triggerType',trFast:'fast',trSlow:'slow',trBreakout:'breakout',trMinAgreement:'minAgreement'}[id];$(id).value=String(id==='trMinAgreement'?formulaDefaults.minAgreement*100:formulaDefaults[key]);}formulaEdited();});
   const trigger = $('trendOpen'); if (trigger) trigger.addEventListener('click',open);
   if(window.MutationObserver)new MutationObserver(()=>{if(dialog.open)renderFormulaPanel();}).observe($('trPaperPanel'),{subtree:true,childList:true});
   updateFormulaValidation();
