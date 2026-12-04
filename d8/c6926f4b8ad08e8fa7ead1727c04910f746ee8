@@ -1,0 +1,27 @@
+tests/trend-browser-smoke.test.cjs
+  s_32c9c92dbd23c2::t_c45e39ac0ed784 188
+  s_32c9c92dbd23c2::t_8a82b187436e1b 15-20,23,74,174,189
+tests/trend-live-bridge.test.cjs
+  s_32c9c92dbd23c2::t_c45e39ac0ed784 223,228,234-248,250-252
+  s_32c9c92dbd23c2::t_9653107bc777e0 8,23,54,168-197,211-222,224-227,229,231-233,253-259,264-288
+  s_32c9c92dbd23c2::t_66a411fac45ed6 198-210,230,249
+tests/trend-live-browser.test.cjs
+  s_32c9c92dbd23c2::t_ae57818a2f35a0 38,43-45,64-65,69-85,91-115,118,134,136
+  s_32c9c92dbd23c2::t_c45e39ac0ed784 86-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8c6926f4b8ad08e8fa7ead1727c04910f746ee8",
+  "prompts": {},
+  "sessions": {
+    "s_32c9c92dbd23c2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2404c-d88e-7d20-8adc-c4305192af9c",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
