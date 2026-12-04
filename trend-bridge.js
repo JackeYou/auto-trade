@@ -91,7 +91,7 @@
       jobs.push(request(binanceUrl(a,'openInterest'),signal).then(row=>{out.openInterest=Number(row.openInterest);}).catch(()=>out.missing.push('当前未平仓量不可用')));
     }
     await Promise.all(jobs);signal?.throwIfAborted();out.asOf=Date.now()/1000;
-    out.notes.push('基本面与衍生品快照只说明当前情况，不回填历史信号。','解锁日历、协议收入及新闻风险尚无可靠自动数据，请在事件风险中补充。');
+    out.notes.push('市值、供给及衍生品数据反映当前市场情况。历史决策使用收盘时已经发布的数据。');
     contextCache.set(a.id,out);
     return {...out,missing:[...out.missing],notes:[...out.notes]};
   }
