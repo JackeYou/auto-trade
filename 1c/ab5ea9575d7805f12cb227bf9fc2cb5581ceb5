@@ -1,0 +1,14 @@
+TREND-TRADING.md
+  h_11ea0d26f8bbaf 3-54,56,58,60,62,64-129,132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "1cab5ea9575d7805f12cb227bf9fc2cb5581ceb5",
+  "prompts": {},
+  "humans": {
+    "h_11ea0d26f8bbaf": {
+      "author": "youjiaqi.yjq <youjiaqi.yjq@antgroup.com>"
+    }
+  }
+}
