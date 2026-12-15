@@ -14,7 +14,7 @@
   const preferencesKey = 'candledesk-v1:trend-system';
   const formulaDefaults=Object.freeze({maType:'ema',triggerType:'channel',fast:20,slow:50,breakout:20,minAgreement:.2});
   const formulaPreferenceIds=['trMaType','trTriggerType','trFast','trSlow','trBreakout','trMinAgreement'];
-  let picker = null, previewKey = '', settingsStamp = '';
+  let picker = null, previewKey = '', settingsStamp = '', linkedPreset = false;
   let report = null, last = null, controller = null, context = null, page = 0, roundPage = 0;
   const pageSize = 30;
   let preferences = {};
@@ -81,6 +81,7 @@
     else $(id).value = preferences[id];
   }
   function savePreferences() {
+    if(linkedPreset)return;
     const value = {};
     for (const id of preferenceIds) value[id] = $(id).type === 'checkbox' ? $(id).checked : $(id).value;
     try { localStorage.setItem(preferencesKey,JSON.stringify(value)); } catch (_) {}
@@ -156,7 +157,7 @@
     $('trFee').readOnly=automatic;$('trSlip').readOnly=automatic;
     if(automatic){$('trFee').value=asset?.kind?'0.05':'0.10';$('trSlip').value='0.02';}
   }
-  function open() {
+  function open(target) {
     if (dialog.open) return;
     controller?.abort();
     picker?.close();
@@ -164,6 +165,13 @@
     dialog.showModal();
     try {
       picker = window.TrendAssetPicker.mount($('trAsset'));
+      if(target?.id){
+        linkedPreset=true;
+        picker.selectAsset(target);selectPanel('backtest');
+        for(const [id,val] of Object.entries({trPeriod:'1h',trCount:1100,trMode:'both',trMaType:'ema',trFast:20,trSlow:50,
+          trTriggerType:'channel',trBreakout:20,trMinAgreement:20,trMinProbability:60,trATR:3,trCostPreset:'custom',trFee:0.05,trSlip:0.03}))$(id).value=val;
+        $('trStatus').textContent=target.kind==='cm'?'已定位反向合约，运行后查看价格信号研究。':'已定位工作台合约，六维显示公开行情，运行回测可查看已收盘历史。';
+      }
       enforceMarketMode();
       settingsStamp = settingsSignature();
       updateSettings();
@@ -203,6 +211,12 @@
       savePreferences();
       const bars = await api.history(asset,tf,count+250,asOf,task.signal);
       if (controller !== task || task.signal.aborted) return;
+      if(asset.kind==='cm'){
+        const view=bars.slice(-count),last=view.at(-1),reading=window.TrendEngine.technicalAt(bars,bars.length-1,options);
+        $('trStatus').textContent=asset.symbol+' · 仅观察 · '+view.length+' 根已收盘 K 线 · 末根收盘价 '+prices(last.close)+
+          ' · '+(reading.trend.long?'多头趋势':reading.trend.short?'空头趋势':'趋势未形成')+' · '+(reading.trigger.long?'向上触发':reading.trigger.short?'向下触发':'未突破');
+        return;
+      }
       $('trStatus').textContent = '历史行情已载入，正在获取基本面与历史资金费…';
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (controller !== task || task.signal.aborted) return;
@@ -393,6 +407,7 @@
     const next = settingsSignature();
     if (next === settingsStamp) return;
     settingsStamp = next;
+    linkedPreset=false;
     savePreferences();
     markStale();
   }
@@ -406,4 +421,9 @@
   const trigger = $('trendOpen'); if (trigger) trigger.addEventListener('click',open);
   updateSettings();
   window.TrendSystem = {open,getReport:() => report,getOptions};
+  if(window.location?.search?.includes('trendAsset=')){
+    const query=new URLSearchParams(window.location.search);
+    const target=bridge().researchAsset(query.get('trendAsset'),query.get('base'),query.get('quote'));
+    if(target)open(target);
+  }
 })();

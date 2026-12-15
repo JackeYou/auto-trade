@@ -78,13 +78,13 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
 <link rel="stylesheet" href="./trend-system.css?v=5fc07c57f3e3">
 <link rel="stylesheet" href="./paper-trading.css?v=a8cfc0f7303f">
 <script defer src="./trend-engine.js?v=b234c9bf255f"></script>
-<script defer src="./trend-bridge.js?v=5dcf4f4d1a2f"></script>
-<script defer src="./paper-engine.js?v=8c6b5ba0b699"></script>
+<script defer src="./trend-bridge.js?v=9a8d62c9516a"></script>
+<script defer src="./paper-engine.js?v=d37e0cb0af3c"></script>
 <script defer src="./trend-session.js?v=73eb8b09c84c"></script>
-<script defer src="./trend-asset-picker.js?v=973919da99cd"></script>
+<script defer src="./trend-asset-picker.js?v=c045f500259f"></script>
 <script defer src="./trend-live.js?v=93a7f561dfa6"></script>
-<script defer src="./trend-system.js?v=cf39c73834b3"></script>
-<script defer src="./paper-trading.js?v=ef602cb3240f"></script>
+<script defer src="./trend-system.js?v=2129b37cbe02"></script>
+<script defer src="./paper-trading.js?v=75b87471af26"></script>
 </head>
 <body>
 <svg style="display:none" aria-hidden="true"><defs>
@@ -107,6 +107,7 @@ dialog{width:min(550px,94vw);max-height:88vh;border:1px solid var(--line);border
  <a class="brand" href="#main" aria-label="auto-trade 行情工作台"><span class="logo"><i></i><i></i><i></i></span><b>auto-trade</b></a>
  <nav class="topnav" aria-label="主导航">
   <a href="#main" class="activeNav" aria-current="page"><svg aria-hidden="true"><use href="#i-chart"/></svg>行情工作台</a>
+  <a href="./auto.html" style="color:var(--gold);font-weight:700"><svg aria-hidden="true"><use href="#i-strategies"/></svg>自动交易</a>
   <button type="button" id="indicatorMarketBtn" aria-haspopup="dialog" aria-controls="indicatorMarket"><svg aria-hidden="true"><use href="#i-indicators"/></svg>指标市场</button>
   <button type="button" id="screenBtn" aria-haspopup="dialog" aria-controls="screenDialog"><svg aria-hidden="true"><use href="#i-filter"/></svg>市场筛选</button>
   <button type="button" id="btOpen" aria-haspopup="dialog" aria-controls="btDialog"><svg aria-hidden="true"><use href="#i-backtest"/></svg>指标回测</button>

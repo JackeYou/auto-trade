@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#182b3d">
+  <title>自动交易工作台 · auto-trade</title>
+  <link rel="stylesheet" href="./auto.css?v=e1b07ccff1c0">
+  <script defer src="./trend-engine.js?v=b234c9bf255f"></script>
+  <script defer src="./paper-engine.js?v=d37e0cb0af3c"></script>
+  <script defer src="./trend-scanner.js?v=ce890e43b1e3"></script>
+  <script defer src="./auto-portfolio.js?v=cde2a7d09c4c"></script>
+  <script defer src="./auto-market.js?v=a2d2e6d3727d"></script>
+  <script defer src="./auto-replay.js?v=942845e7ca0d"></script>
+  <script defer src="./auto-runtime.js?v=51d0533d1f6b"></script>
+  <script defer src="./auto-ui.js?v=9503b6515d67"></script>
+</head>
+<body>
+<header class="mast">
+  <div class="mast-inner"><a href="./index.html" class="brand" aria-label="auto-trade 行情首页"><i class="brandmark" aria-hidden="true"><b></b><b></b><b></b></i>auto-trade</a>
+    <nav aria-label="主导航"><a href="./index.html">行情工作台</a><a class="current" href="./auto.html" aria-current="page">自动交易</a></nav>
+    <a href="./index.html" class="return">返回行情首页 <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+<main>
+  <section class="heading">
+    <div><div class="mode-label"><i></i><span id="modeLabel">公开行情模拟</span></div><h1>自动交易工作台</h1></div>
+    <div class="actions"><button id="experience" class="btn light"><span aria-hidden="true">▷</span> 体验回放</button><button id="operate" class="btn primary" disabled>启动自动模拟</button></div>
+  </section>
+  <div class="monitor" aria-label="运行监控">
+    <div class="action-state"><div><span class="status-dot" id="statusDot"></span><b id="stateLabel" role="status">正在读取账本</b></div><small id="reason">读取当前标签页权限</small></div>
+    <div><label>下一轮收盘扫描</label><strong id="nextTime">待启动</strong></div>
+    <div><label id="freshLabel">行情新鲜度</label><strong id="freshness">待接收</strong></div>
+    <div class="online-only"><span class="terminal-icon" aria-hidden="true"></span><span id="runtimeNote">仅浏览器在线时运行</span></div>
+  </div>
+  <div id="replayStrip" class="replay-strip" hidden><strong>回放进度</strong><div id="stageSteps" aria-label="查看回放阶段"><button data-stage="1">扫描</button><button data-stage="2">建仓</button><button data-stage="3">暂停</button><button data-stage="4">止损</button></div><button id="stepReplay">下一步 →</button></div>
+  <div class="visuals">
+    <section class="equity panel"><div class="equity-top"><div><div class="chart-label"><i></i><h2>账户净值</h2></div><div class="big-number"><strong id="equity">10,000.00</strong><span>USDT</span></div></div>
+      <div class="chart-key"><i></i><span id="curveLabel">模拟账本</span></div></div>
+      <div class="plot-wrap"><canvas id="curve" role="img" aria-label="模拟账户净值曲线"></canvas><span id="plotNote">等待第一笔账本记录</span></div>
+      <div class="chart-foot"><div><label>累计净盈亏</label><b id="net">0.00</b></div><div><label>最大回撤</label><b id="drawdown">0.00%</b></div><div><label>未实现盈亏</label><b id="floatPnl">0.00</b></div></div>
+    </section>
+    <section class="risk panel"><div class="panel-head"><h2>仓位风险</h2><button id="openRisk" class="text-btn">风控参数 <span aria-hidden="true">↗</span></button></div>
+      <div class="risk-overview"><div class="gauge" id="gauge"><div><strong id="slotCount">0 / 3</strong><span>持仓数</span></div></div>
+        <div class="risk-main"><label>止损预算占用</label><strong id="riskPct">0.00%</strong><small id="riskAmount">0.00 / 150.00 USDT</small></div></div>
+      <div class="meterrow"><div><span>多头敞口</span><b id="longValue">0.0%</b></div><meter id="longBar" min="0" max="100" value="0"></meter></div>
+      <div class="meterrow"><div><span>空头敞口</span><b id="shortValue">0.0%</b></div><meter id="shortBar" min="0" max="100" value="0"></meter></div>
+      <div class="risk-foot"><span>固定 1× · 单币一仓</span><span id="directionCap">同向上限 55%</span></div>
+      <div class="risk-control"><span id="dayRisk">UTC 日净亏损 0.00% / 3%</span><button id="emergency" type="button">紧急全平并停机</button></div>
+    </section>
+  </div>
+  <section class="research panel">
+    <div class="panel-head scan-head"><div><h2>全市场扫描</h2><span id="scanSource">Binance 永续合约</span></div><div class="scan-state"><i></i><span id="scanLabel">尚未运行</span></div></div>
+    <div id="coverage" class="coverage"></div><details id="coverageDetails" class="coverage-more" hidden><summary id="coverageTitle">未精算原因</summary><div id="omissions"></div></details><div class="scan-track"><i id="scanProgress"></i></div>
+    <div class="research-grid">
+      <div class="data-area"><div class="tabs" role="group" aria-label="交易记录视图"><button data-tab="candidates" aria-pressed="true">候选信号</button><button data-tab="positions">当前持仓</button><button data-tab="trades">成交复盘</button><button data-tab="logs">运行日志</button></div>
+        <div class="list-tools"><input id="search" type="search" aria-label="筛选合约" placeholder="搜索合约"><select id="scope" aria-label="候选范围"><option value="signals">信号与异常</option><option value="all">全部合约</option><option value="selected">仅入选</option><option value="blocked">仅拦截</option></select><select id="roundChoice" aria-label="扫描轮次"><option value="last">最新一轮</option><option value="previous">上一轮</option></select></div>
+        <div id="records"></div><div class="pager" id="pager"></div>
+      </div>
+      <aside class="inspector"><div class="inspect-head"><i></i><h3>决策详情</h3></div><div id="detail"></div></aside>
+    </div>
+  </section>
+  <footer><div><span class="status-dot"></span><span id="accountLabel">独立模拟账本</span><span class="sep">/</span><span id="writer">读取中</span></div><div><button id="exportCsv">成交 CSV ↓</button><button id="exportJson">完整账本 JSON ↓</button></div></footer>
+</main>
+<dialog id="riskDialog"><form id="riskForm"><div class="dialog-head"><h2>模拟风控参数</h2><button type="button" id="closeRisk" aria-label="关闭">×</button></div>
+  <p id="riskContext"></p>
+  <div class="fields">
+    <label>最多同时持仓 <input name="slots" type="number" min="1" max="10" step="1" required></label>
+    <label>单笔止损预算（% 净值）<input name="risk" type="number" min="0.05" max="5" step="0.05" required></label>
+    <label>总止损预算（% 净值）<input name="totalRisk" type="number" min="0.1" max="15" step="0.05" required></label>
+    <label>同向名义敞口上限（%）<input name="oneSide" type="number" min="1" max="100" step="1" required></label>
+    <label>单币名义敞口上限（%）<input name="perAsset" type="number" min="1" max="100" step="1" required></label>
+    <label>买卖点差上限（%）<input name="maxSpread" type="number" min="0.01" max="2" step="0.01" required></label>
+    <label>UTC 日净亏损熔断（%）<input name="dayLoss" type="number" min="0.1" max="50" step="0.1" required></label>
+  </div>
+  <p class="rules">固定 1×。开平各计 0.05% 手续费与 0.03% 滑点。只接收启动后 1 小时 K 线收盘十分钟内的信号，盘口最多延迟 20 秒。移动止损距离为入场 ATR 的 3 倍，按已收盘 1 分钟 K 线收紧，下一分钟生效。跳空按开盘价退出。止损预算预留至平仓。非 USDT 线性仓位用入场时的公开汇率固定折算。</p>
+  <p id="riskError" role="alert"></p><button class="btn primary" type="submit" id="saveRisk">保存参数</button>
+</form></dialog>
+<dialog id="emergencyDialog"><div class="dialog-head"><h2>紧急全平并停机</h2><button type="button" id="cancelEmergency" aria-label="关闭">×</button></div>
+  <p id="emergencyContext"></p><p>确认后立即禁止新开。逐仓核对保护行情和退出盘口，缺价仓位保留待处理。</p>
+  <button class="btn danger" id="confirmEmergency">确认紧急停机</button></dialog>
+</body></html>
