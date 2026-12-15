@@ -3,6 +3,7 @@
   let chart = null;
   const contextCache = new Map();
   const liveFundingCache = new Map();
+  const FUNDING_PAGE = 200;
   const registeredAssets = new Map();
   const coinIds = {BTC:'bitcoin',ETH:'ethereum',SOL:'solana',BNB:'binancecoin',XRP:'ripple',ADA:'cardano',DOGE:'dogecoin',AVAX:'avalanche-2',LINK:'chainlink',DOT:'polkadot',LTC:'litecoin',SUI:'sui',TRX:'tron',TON:'the-open-network'};
   const direction = {long:'持多',short:'持空',flat:'空仓'};
@@ -116,14 +117,14 @@
     // A settlement exactly at that close is not an input to that close's leverage vote.
     const from=Math.max(0,Math.floor((first-86400)*1000)),end=Math.min(Date.now(),Math.floor(last*1000));
     let start=from,finished=false;
-    for(let page=0;page<32&&start<=end;page++) {
-      const data=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:end,limit:1000}),signal);
+    for(let page=0;page<160&&start<=end;page++) {
+      const data=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:end,limit:FUNDING_PAGE}),signal);
       if(!Array.isArray(data))throw Error('资金费历史响应无效');
       for(const row of data){
         const f=settlement(a,row);
         if(f.time>=from/1000&&f.time<=end/1000)rows.push(f);
       }
-      if(data.length<1000){finished=true;break;}
+      if(data.length<FUNDING_PAGE){finished=true;break;}
       const next=Number(data.at(-1).fundingTime)+1;
       if(!Number.isFinite(next)||next<=start)throw Error('资金费历史未向前推进');
       start=next;if(start>end)finished=true;
@@ -150,7 +151,7 @@
   }
 
   let spotDirectory=[],spotUpdated=0,loadingAssets=null;
-  const allAssets=()=>[...new Map([...registeredAssets.values(),...spotDirectory,...directories.um.items.values(),...watch,...catalog].filter(eligible).map(a=>[a.id,a])).values()];
+  const allAssets=()=>[...new Map([...registeredAssets.values(),...[...spotDirectory,...directories.um.items.values(),...watch,...catalog].filter(eligible)].map(a=>[a.id,a])).values()];
   async function loadSpots(){
     if(spotDirectory.length&&Date.now()-spotUpdated<600000)return;
     const query='/exchangeInfo?permissions=SPOT&symbolStatus=TRADING&showPermissionSets=false';
@@ -308,6 +309,7 @@
     return fgi!==null&&fgi>=0&&fgi<=100&&at>0?{fgi,at}:null;
   }
   async function derivatives(a,tf,signal){
+    if(a.kind==='cm')return {derivative:a.symbol,observedAt:{}};
     let d=derivativeFor(a);
     if(!d&&!directories.um.updated){
       // Directory loading belongs to the shared picker too. An abandoned sample
@@ -421,12 +423,26 @@
   }
   window.TrendBridge = {
     loadAssets,liveFactors,derivativeFor,metricsForClose,
+    researchAsset:(id,base,quote)=>{
+      const m=/^(UM|CM):([\p{L}\p{N}_]{2,64})$/u.exec(id||'');
+      if(!m || !/^[\p{L}\p{N}]{1,40}$/u.test(base||'') || !/^[A-Z0-9]{1,15}$/.test(quote||'') ||
+        m[2]!==base+quote+(m[1]==='CM'?'_PERP':''))return null;
+      const a=allAssets().find(x=>x.id===id) || {id,market:'crypto',kind:m[1].toLowerCase(),symbol:m[2],base,quote,name:base,
+        mark:base[0],color:'#47667c',bg:'#eaf0f5',expiry:0,contractType:'PERPETUAL'};
+      registeredAssets.set(id,a);return a;
+    },
     registerAsset:a=>{if(eligible(a))registeredAssets.set(a.id,a);},
     fundingSince:async(a,from,signal)=>{
       if(a.kind!=='um')return [];
-      const end=Date.now(),rows=await request(binanceUrl(a,'fundingRate',{startTime:Math.floor(from*1000),endTime:end,limit:1000}),signal);
-      if(!Array.isArray(rows)||rows.length>=1000)throw Error('近期资金费响应不完整');
-      return rows.map(r=>settlement(a,r)).filter(f=>(f.availableAt??f.time)<=end/1000);
+      const end=Date.now(),rows=[];let start=Math.floor(from*1000);
+      for(let page=0;page<5;page++){
+        const batch=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:end,limit:FUNDING_PAGE}),signal);
+        if(!Array.isArray(batch))throw Error('近期资金费响应不完整');
+        rows.push(...batch.map(r=>settlement(a,r)));
+        if(batch.length<FUNDING_PAGE)return rows.filter(f=>(f.availableAt??f.time)<=end/1000);
+        const next=Number(batch.at(-1).fundingTime)+1;if(next<=start)break;start=next;
+      }
+      throw Error('近期资金费响应不完整');
     },
     live:async(a,tf,signal,{sinceFunding}={})=>{
       if(!eligible(a))throw Error('模拟盘支持 USDT 现货或 USDT / USDC U 本位永续。');
@@ -454,11 +470,11 @@
           if(cached&&cached.from<=from&&now-cached.at<30){funding=cached.rows.filter(f=>f.time>from);fundingComplete=cached.complete;}
           else{
             let start=Math.floor(from*1000)+1,finished=false;
-            for(let page=0;page<32;page++){
-              const list=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:Math.floor(now*1000),limit:1000}),signal);
+            for(let page=0;page<160;page++){
+              const list=await request(binanceUrl(a,'fundingRate',{startTime:start,endTime:Math.floor(now*1000),limit:FUNDING_PAGE}),signal);
               if(!Array.isArray(list))throw Error('资金费响应无效');
               for(const r of list)funding.push(settlement(a,r));
-              if(list.length<1000){finished=true;break;}
+              if(list.length<FUNDING_PAGE){finished=true;break;}
               const next=Number(list.at(-1).fundingTime)+1;if(next<=start)break;start=next;
             }
             fundingComplete=finished;
@@ -476,7 +492,20 @@
     selected:()=>eligible(active)?active:directories.um.items.get('UM:BTCUSDT'),
     period:()=>activePeriod,
     history:async(a,tf,count,asOf,signal)=>{
-      if(!eligible(a))throw Error('趋势回测支持 USDT 现货与 U 本位 USDT / USDC 永续。');
+      if(!eligible(a)&&!registeredAssets.has(a.id))throw Error('请选择受支持的趋势研究标的。');
+      if(a.kind==='cm'){
+        const seconds=periods[tf],offset=tf==='1w'?345600:0,bars=[];let end=Math.floor((asOf-offset)/seconds)*seconds+offset;
+        while(bars.length<count){
+          const limit=Math.min(count-bars.length,1000,Math.floor(200*86400/seconds));
+          const raw=await request(binanceUrl(a,'klines',{interval:tf,startTime:(end-limit*seconds)*1000,endTime:end*1000-1,limit}),signal);
+          const page=binanceBars(raw,Infinity).filter(b=>b.time+seconds<=end);
+          if(!page.length)break;
+          bars.unshift(...page);end=page[0].time;
+          if(page.length<limit)break;
+        }
+        if(bars.length<60 || bars.some((b,i)=>i && b.time-bars[i-1].time!==seconds))throw Error('反向合约历史收盘行情不足或断档');
+        return bars;
+      }
       const bars=await window.TrendHistory(a,tf,count,asOf,signal);
       if(bars.length<60)throw Error('至少需要 60 根完整行情才能初始化趋势指标。');
       for(let i=1;i<bars.length;i++)if(bars[i].time-bars[i-1].time>periods[tf]*1.5)throw Error('行情中存在缺失 K 线，请换周期或重新获取。');

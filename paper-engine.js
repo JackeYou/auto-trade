@@ -6,6 +6,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
   const VERSION=1,MAX_QUOTE_AGE=20,MAX_EXECUTION_WINDOW=120;
+  const executionLimit=c=>c.portfolioBatch===true?600:MAX_EXECUTION_WINDOW;
   const engine=()=>root.TrendEngine||(typeof module==='object'&&module.exports?require('./trend-engine.js'):null);
   const periods={'1m':60,'5m':300,'15m':900,'1h':3600,'4h':14400,'1d':86400,'1w':604800};
   const finite=x=>typeof x==='number'&&Number.isFinite(x);
@@ -20,13 +21,15 @@
       maxExposure:1,assetId:'UM:BTCUSDT',period:'1d',quoteMaxAge:MAX_QUOTE_AGE,executionWindowSeconds:MAX_EXECUTION_WINDOW,
       minProbability:.6,evidenceMode:'technical',requireStrategySnapshot:false,...input,...engine().formulaOptionsFor(input)};
     c.barSeconds=input.barSeconds??periods[c.period];
-    if(!validAsset(c.assetId)||!/^([^\s:]+)(USDT|USDC)$/.test(symbolFor(c.assetId))||!periods[c.period])throw Error('模拟账户标的或周期不受支持。');
+    const linear=c.assetId?.startsWith?.('UM:')&&typeof c.linearQuote==='string'&&/^[A-Z0-9]+$/.test(c.linearQuote)&&
+      symbolFor(c.assetId).endsWith(c.linearQuote)&&symbolFor(c.assetId).length>c.linearQuote.length&&!/[\s:]/.test(symbolFor(c.assetId));
+    if(!validAsset(c.assetId)||(!linear&&!/^([^\s:]+)(USDT|USDC)$/.test(symbolFor(c.assetId)))||!periods[c.period])throw Error('模拟账户标的或周期不受支持。');
     const perpetual=c.assetId.startsWith('UM:');
     c.requiresFunding=perpetual||input.requiresFunding===true;
     if(!perpetual)c.allowShort=false;
     c.requirePositiveExpectancy=true;
     if(!['capital','riskPerTrade','atrMultiple','maxExposure','barSeconds','quoteMaxAge','executionWindowSeconds'].every(k=>positive(c[k]))||
-        c.quoteMaxAge>MAX_QUOTE_AGE||c.executionWindowSeconds>MAX_EXECUTION_WINDOW||c.riskPerTrade>1||c.maxExposure>1||
+        c.quoteMaxAge>MAX_QUOTE_AGE||c.executionWindowSeconds>executionLimit(c)||c.riskPerTrade>1||c.maxExposure>1||
         !['fee','slip'].every(k=>finite(c[k])&&c[k]>=0&&c[k]<.1)||!finite(c.minProbability)||c.minProbability<0||c.minProbability>1||
         !['combined','technical'].includes(c.evidenceMode)||!['allowLong','allowShort','requireStrategySnapshot'].every(k=>typeof c[k]==='boolean')){
       throw Error('模拟盘参数无效。');
@@ -52,9 +55,10 @@
     let s;
     try{s=typeof raw==='string'?JSON.parse(raw):clone(raw);}catch(_){throw Error('模拟账户记录无法读取。');}
     if(!s||s.schema!==VERSION||!s.config)throw Error('模拟账户版本不兼容。');
-    const legacy=s.config.minProbability===undefined||s.config.evidenceMode===undefined||s.config.executionWindowSeconds>MAX_EXECUTION_WINDOW||
+    const windowLimit=executionLimit(s.config);
+    const legacy=s.config.minProbability===undefined||s.config.evidenceMode===undefined||s.config.executionWindowSeconds>windowLimit||
       engine().formulaKeys.some(key=>s.config[key]===undefined);
-    s.config=configFor({...s.config,...(s.config.executionWindowSeconds>MAX_EXECUTION_WINDOW?{executionWindowSeconds:MAX_EXECUTION_WINDOW}:{})});
+    s.config=configFor({...s.config,...(s.config.executionWindowSeconds>windowLimit?{executionWindowSeconds:windowLimit}:{})});
     if(legacy){
       s.needsResume=true;s.status='paused';s.decision=null;
       s.reason='旧账户已更新入场规则，保留账本和持仓保护。请显式继续；新开仓等待下一根收盘。';
@@ -256,8 +260,13 @@
           else if(side===1?q.bid<=stop:q.ask>=stop)s.reason='当前买卖价差已越过拟设保护线，跳过开仓。';
           else {
             const expectedExit=stop*(1-side*c.slip);
-            const riskPerUnit=distance+Math.abs(expectedExit-stop)+(entry+expectedExit)*c.fee,budget=s.equity*c.riskPerTrade;
-            const quantity=Math.min(budget/riskPerUnit,s.equity*c.maxExposure/(entry*(1+c.fee)));
+            const riskPerUnit=distance+Math.abs(expectedExit-stop)+(entry+expectedExit)*c.fee;
+            // A shared portfolio can cap this fill using its remaining collateral and stop budget.
+            const limits=input.portfolioLimits;
+            if(limits&&!['risk','notional'].every(k=>finite(limits[k])&&limits[k]>=0))throw Error('组合风险额度无效。');
+            const budget=limits?limits.risk:s.equity*c.riskPerTrade;
+            const notional=limits?limits.notional:s.equity*c.maxExposure;
+            const quantity=Math.min(budget/riskPerUnit,notional/(entry*(1+c.fee)));
             if(positive(quantity)){
               const order=fill(side,true,quantity,d.entryReason||d.reason||'新收盘信号通过，按当前盘口模拟开仓',snapshot,snapshot,d.time);
               s.position={assetId:c.assetId,side,quantity,entryPrice:order.price,entryMid:mid,entryTime:now,

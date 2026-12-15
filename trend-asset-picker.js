@@ -17,11 +17,11 @@
     const base = asset.base || symbol.replace(/USDT$/, '');
     const names = aliases[base] || aliases[base.replace(/^(?:1000000|1000)(?=[A-Z])/, '')] || '';
     const name = /\p{Script=Han}/u.test(asset.name || '') ? asset.name : names.split(' ')[0] || asset.name || '';
-    const market = asset.kind === 'um' ? '永续' : '现货';
+    const market = asset.kind ? '永续' : '现货';
     const subtitle = name && name !== base && name !== symbol ? name : '';
     const label = [symbol, subtitle, market].filter(Boolean).join(' · ');
     const keywords = normalize([asset.id, symbol, base, asset.name, names, market,
-      asset.kind === 'um' ? 'U 本位 U本位 永续合约 futures perpetual perp' : 'spot'].join(' '));
+      asset.kind === 'um' ? 'U 本位 U本位 永续合约 futures perpetual perp' : asset.kind==='cm'?'币本位 反向 观察':'spot'].join(' '));
     return {asset, symbol, subtitle, market, label, keywords};
   }
 
@@ -198,7 +198,7 @@
     select.addEventListener('change', close);
 
     install(selected && !seed.some(asset => asset.id === selected.id) ? [selected, ...seed] : seed, preferred);
-    const instance = Object.freeze({load, close, getAsset:() => current()?.asset});
+    const instance = Object.freeze({load, close, selectAsset:asset=>install([asset,...window.TrendBridge.assets()],asset.id), getAsset:() => current()?.asset});
     instances.set(select, instance);
     return instance;
   }

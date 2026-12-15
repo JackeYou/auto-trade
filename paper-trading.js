@@ -10,7 +10,8 @@
   const time=v=>Number.isFinite(v)?dateTimeFormat.format(new Date(v*1000)):'—';
   const label={openLong:'开多',closeLong:'平多',openShort:'开空',closeShort:'平空'};
   const direction=s=>s===1?'多头':s===-1?'空头':'空仓';
-  const supported=!!navigator.locks?.request;
+  const researchTab=window.location?.search?.includes('trendAsset=')===true;
+  const supported=!researchTab && !!navigator.locks?.request;
   const maLabel=f=>f.maType.toUpperCase()+f.fast+' / '+f.maType.toUpperCase()+f.slow;
   const triggerLabel=f=>f.triggerType==='roc'?'ROC('+f.breakout+')':'前 '+f.breakout+' 根高低价通道';
   let envelope=null,research=null,busy=false,ticking=false,timer=null;
@@ -239,7 +240,7 @@
       schedule();
     }
   }
-  function schedule(delay=5000){clearTimeout(timer);timer=setTimeout(()=>tick(false),delay);}
+  function schedule(delay=5000){if(!supported)return;clearTimeout(timer);timer=setTimeout(()=>tick(false),delay);}
   function metric(title,value,detail=''){
     const el=node('div','tr-metric');
     el.append(node('span','',title),node('strong','',value));
@@ -259,7 +260,7 @@
     $('ppPositionDetail').textContent=p?'数量 '+fmt(p.quantity,6)+' · 入场价 '+fmt(p.entryPrice,6):'等待收盘开仓信号';
     $('ppStop').textContent=p?fmt(p.stop,6):'—';
     $('ppQuote').textContent=quote?'买一 '+fmt(quote.bid,6)+' / 卖一 '+fmt(quote.ask,6):'等待买卖报价';
-    $('ppMode').textContent=hardFailure?'自动执行已停止':mode==='paused'?'暂停开仓 · 保护继续':stale?'等待新鲜报价':'模拟盘运行中';
+    $('ppMode').textContent=researchTab?'原模拟账户 · 只读快照':hardFailure?'自动执行已停止':mode==='paused'?'暂停开仓 · 保护继续':stale?'等待新鲜报价':'模拟盘运行中';
     $('ppDecisionReason').textContent=a.needsResume?(envelope.decisionReason||a.reason):[...new Set([envelope.decisionReason,a.reason].filter(Boolean))].join(' ');
     $('ppUpdated').textContent='报价 '+time(quote?.time)+' · 收盘 '+time(metrics?.lastClosedTime)+(metrics?.historyFresh===false?'（待同步）':'');
     const recent=a.orders.at(-1);
@@ -341,7 +342,7 @@
     restoreLocal();
     if(envelope)message(envelope.account.needsResume?(envelope.decisionReason||envelope.account.reason):'已恢复本地模拟账户。持仓按有效报价保护，新开仓等待下一次收盘。');
   }catch(error){hardFailure=true;failure(error);}
-  if(!supported){message('当前环境缺少多标签账户锁，模拟盘无法执行。',true);setBusy(false);}
+  if(!supported){message(researchTab?'此合约研究标签只读显示原模拟账户。可从行情首页的「趋势交易」管理原账户。':'当前环境缺少多标签账户锁，模拟盘无法执行。',!researchTab);setBusy(false);}
   if(envelope)schedule(100);
   window.PaperTrading={getAccount:()=>envelope?JSON.parse(JSON.stringify(envelope)):null,refresh:()=>tick(false)};
 })();
